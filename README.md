@@ -655,6 +655,8 @@ the same option in the window, and `test/run.sh BOARD loop guide=1` passes it to
 - The placer's thresholds and the limits of the shrink loop were tuned on a small number of test circuits. Other
   boards may require other values.
 
+Planned work is listed in [TODO.md](TODO.md).
+
 ## Building from source
 
 Rust (stable, 2021 edition) is required, together with the requirements listed under [Install](#install).
