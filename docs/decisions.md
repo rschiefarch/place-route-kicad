@@ -15,6 +15,10 @@ Choices made when the plugin was moved into its own repository (2026-12-12). Eac
 - **Left out:** the development bench (the squeeze and shrink test programs, the hard test board generator and the
   scripts that only serve the original development board), and the results archive. They depend on that board's
   own files. The plugin does not use them.
+- **All platforms in one package.** The release workflow builds the programs on GitHub's own runners for Linux
+  (musl, static), macOS and Windows, each on x86-64 and ARM64, and packs them into one zip; `pipeline.bin_dir`
+  picks the folder for the machine it runs on. One download is simpler than six, and the programs are small
+  (under 1 MB each). Only Linux x86-64 has been run; the others are marked untested in the README.
 - **Example:** `examples/demo/` is a scattered start board of the test circuit (86 parts, four copper layers) with
   the holes held to the corners and two headers held to the top and left edges, plus a routed result from a
   Place and route run (76.7 x 72.0 mm). Re-routing that result from this repository was checked: 0 unconnected,

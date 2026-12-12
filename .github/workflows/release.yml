@@ -1,0 +1,99 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Builds the engine for six platforms, packs one plugin package with all of them, and (on a v* tag) makes the
+# GitHub release with that package attached. Run by hand (Actions > release > Run workflow) to build without
+# releasing.
+name: release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { dir: linux-x86_64,    os: ubuntu-latest,    target: x86_64-unknown-linux-musl,  ext: '' }
+          - { dir: linux-aarch64,   os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, ext: '' }
+          - { dir: macos-x86_64,    os: macos-latest,     target: x86_64-apple-darwin,        ext: '' }
+          - { dir: macos-aarch64,   os: macos-latest,     target: aarch64-apple-darwin,       ext: '' }
+          - { dir: windows-x86_64,  os: windows-latest,   target: x86_64-pc-windows-msvc,     ext: '.exe' }
+          - { dir: windows-aarch64, os: windows-11-arm,   target: aarch64-pc-windows-msvc,    ext: '.exe' }
+    runs-on: ${{ matrix.os }}
+    env:
+      # Linux: musl gives static programs that run on any distribution. Windows: static C runtime, so no
+      # Visual C++ redistributable is needed.
+      RUSTFLAGS: ${{ contains(matrix.target, 'windows') && '-C target-feature=+crt-static' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        shell: bash
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup target add ${{ matrix.target }}
+      - name: musl tools
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Test (placer)
+        shell: bash
+        run: cargo test --release
+      - name: Build
+        shell: bash
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Collect
+        shell: bash
+        run: |
+          mkdir -p out/${{ matrix.dir }}
+          for b in routeralg finish place adjust; do
+            cp target/${{ matrix.target }}/release/$b${{ matrix.ext }} out/${{ matrix.dir }}/
+          done
+          ls -l out/${{ matrix.dir }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.dir }}
+          path: out/
+
+  package:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-*
+          merge-multiple: true
+          path: bins
+      - name: Pack
+        run: |
+          ls -R bins
+          BINS="$PWD/bins" bash plugin/build_zip.sh
+          cd plugin/dist && sha256sum *.zip > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: plugin/dist/
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          awk -v v="## $VER" '$0 ~ "^## " { p = index($0, v) == 1 } p' CHANGELOG.md | tail -n +2 > notes.md
+          cat >> notes.md <<'NOTE'
+
+          ## Install
+
+          Download `place-route-kicad-VERSION.zip` below. In KiCad: Plugin and Content Manager > Install from File.
+          Then Preferences > Plugins > Enable KiCad API, and restart KiCad. Full instructions in the README.
+          The one package holds the programs for Linux, macOS and Windows, each on x86-64 and ARM64.
+          NOTE
+          sed -i "s/VERSION/$VER/" notes.md
+          gh release create "$GITHUB_REF_NAME" plugin/dist/*.zip plugin/dist/SHA256SUMS.txt \
+            --title "Place and Route Plugin for KiCad $VER" --notes-file notes.md

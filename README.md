@@ -1,6 +1,6 @@
 # Place and Route Plugin for KiCad
 
-Version 0.3.0 · KiCad 10 · Linux x86-64 · GPL-3.0-or-later
+Version 0.3.0 · KiCad 10 · Linux, macOS, Windows (x86-64 and ARM64) · GPL-3.0-or-later
 
 A KiCad plugin that places the parts of a board, routes it, and can make the board smaller step by step for as long
 as every size still routes with no faults. It works on your open board in KiCad's PCB editor. Every result goes in
@@ -51,9 +51,14 @@ order a board.
 
 You need:
 
-- **KiCad 10** (tested with 10.0.8) on **Linux x86-64**.
-- The system Python with KiCad's `pcbnew` module. KiCad's Linux packages install it.
-- `python3-venv`, `python3-pip` and `python3-tk`. On Ubuntu or Debian:
+- **KiCad 10** (tested with 10.0.8).
+- **Linux, macOS or Windows**, on x86-64 or ARM64. One package holds the programs for all six. Only Linux x86-64
+  has been tested so far; macOS and Windows are built and packed the same way but have not been run. Please
+  report what you find.
+- A Python that has KiCad's `pcbnew` module. On macOS and Windows that is KiCad's own Python, found by itself. On
+  Linux it is the system Python, which KiCad's Linux packages provide. If yours is elsewhere, set
+  `ROUTERALG_PYTHON` to it.
+- On Linux also `python3-venv`, `python3-pip` and `python3-tk`. On Ubuntu or Debian:
 
   ```bash
   sudo apt install python3-venv python3-pip python3-tk
@@ -61,7 +66,7 @@ You need:
 
 Then:
 
-1. Download `place-route-kicad-0.3.0-linux-x86_64.zip` from the
+1. Download `place-route-kicad-0.3.0.zip` from the
    [Releases page](https://github.com/rschiefarch/place-route-kicad/releases).
 2. In KiCad's main window, open **Plugin and Content Manager**, press **Install from File...** and choose the zip.
 3. Open **Preferences > Preferences > Plugins** and tick **Enable KiCad API**.
@@ -321,8 +326,9 @@ Run any of them with no arguments to see its options.
 
 ## Limits of this version
 
-- **Linux x86-64 only** for the ready-built package. The code is plain Rust and Python. Other systems need the
-  programs built for them (see below) and are untested.
+- **Tested on Linux x86-64 only.** The package also holds programs for Linux ARM64, macOS and Windows (x86-64
+  and ARM64), built by the release workflow, but the plugin has not been run on them yet. On macOS the programs
+  are not signed, so macOS may refuse to run them until they are allowed in System Settings > Privacy & Security.
 - **Whole board only.** The plugin routes every net. Existing tracks are removed first; partial routing is not
   supported.
 - **One clearance and one via size** for all nets: the Default net class's. The window shows a note when another
@@ -346,8 +352,12 @@ git clone https://github.com/rschiefarch/place-route-kicad
 cd place-route-kicad
 cargo build --release      # the programs: routeralg, finish, place, adjust
 cargo test --release       # the placer's tests
-plugin/build_zip.sh        # the installable package: plugin/dist/place-route-kicad-0.3.0-<system>-<cpu>.zip
+plugin/build_zip.sh        # a package for this machine: plugin/dist/place-route-kicad-0.3.0-<system>-<cpu>.zip
 ```
+
+The release package with all six platforms is built by the GitHub workflow in `.github/workflows/release.yml`
+when a `v*` tag is pushed: Linux on musl (static programs that run on any distribution), macOS for Intel and
+Apple silicon, and Windows with the C runtime built in.
 
 For development, `plugin/install_dev.sh FOLDER` builds the programs and copies them with the scripts straight into
 a plugin folder, for example `~/.local/share/kicad/10.0/plugins/place-route`, so scripts and programs never get

@@ -22,7 +22,9 @@
       "kicad_version": "10.0",
       "runtime": "ipc",
       "platforms": [
-        "linux"
+        "linux",
+        "macos",
+        "windows"
       ]
     }
   ],

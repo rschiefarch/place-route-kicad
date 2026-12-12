@@ -13,6 +13,7 @@ First public release, as the Place and Route Plugin for KiCad.
 - Router: negotiated congestion on a 0.1 mm grid with exact pad shapes, push-and-shove, neck-down near fine-pitch
   pads, late ground with stitching, inner planes, any layer count. Gridless finishing step with any-angle
   pull-tight, leftover nets (limited to 150 s), and arcs.
-- Package for Linux x86-64, KiCad 10.
+- One package for KiCad 10 with the programs for Linux, macOS and Windows, each on x86-64 and ARM64. Tested on
+  Linux x86-64 only.
 
 Versions 0.1 and 0.2 were development versions and were not published.

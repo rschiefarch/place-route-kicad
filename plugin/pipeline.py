@@ -30,11 +30,18 @@ def bin_dir():
     """Where the Rust programs are: $ROUTERALG_BIN, the plugin's bin/<system>-<cpu>/, or the source tree's build."""
     exe = '.exe' if os.name == 'nt' else ''
     sysname = {'Linux': 'linux', 'Windows': 'windows', 'Darwin': 'macos'}.get(platform.system(), platform.system().lower())
-    cpu = {'AMD64': 'x86_64', 'arm64': 'aarch64'}.get(platform.machine(), platform.machine())
+    cpu = {'AMD64': 'x86_64', 'x64': 'x86_64', 'arm64': 'aarch64', 'ARM64': 'aarch64'}.get(platform.machine(), platform.machine())
     cands = [os.environ.get('ROUTERALG_BIN'), os.path.join(HERE, 'bin', f'{sysname}-{cpu}'),
              os.path.join(HERE, '..', 'target', 'release')]
     for c in cands:
-        if c and os.path.isfile(os.path.join(c, 'routeralg' + exe)): return os.path.abspath(c)
+        if c and os.path.isfile(os.path.join(c, 'routeralg' + exe)):
+            if os.name != 'nt':      # an unzip that dropped the executable bit (some package installs do)
+                for p in os.listdir(c):
+                    q = os.path.join(c, p)
+                    if os.path.isfile(q) and not os.access(q, os.X_OK):
+                        try: os.chmod(q, 0o755)
+                        except OSError: pass
+            return os.path.abspath(c)
     raise StepFailed(f'The router program for this system ({sysname}-{cpu}) is not in the plugin (looked in: '
                      + ', '.join(c for c in cands if c) + ').')
 
