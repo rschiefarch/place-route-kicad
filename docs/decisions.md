@@ -94,3 +94,10 @@ Choices made when the plugin was moved into its own repository (2026-12-12). Eac
   - Owner's decision (2026-12-12): from scratch stays the default; the guide can be turned on in the window
     (tick box "Shrink steps follow the previous route (faster)"), with `guide=1` on `shrink_board.py` and
     `test/run.sh`, and with `--guide` on `route_action.py`.
+- **KiCad package registry (2026-12-12).** KiCad's addon rules (dev-docs.kicad.org/en/addons, read 2026-12-12)
+  say nothing about compiled programs in a package: neither allowed nor forbidden. They require an open-source
+  licence compatible with the GPL, a public download address, a checksum, source hosted where issues can be
+  reported, and no files unrelated to the addon. New packages should use metadata schema v2; the package's
+  metadata was moved to v2 for 0.4.0. The registry entry generated from release 0.4.0 is in `registry/`; it is
+  not submitted. The package keeps its prebuilt programs: the Plugin and Content Manager only unpacks a zip and
+  runs no build step, so a package without them would not work after installation.

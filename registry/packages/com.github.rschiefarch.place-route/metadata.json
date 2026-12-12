@@ -1,0 +1,41 @@
+{
+  "$schema": "https://go.kicad.org/pcm/schemas/v2",
+  "name": "Place and Route Plugin for KiCad",
+  "description": "Places and routes a board, and can shrink it while every size routes perfectly",
+  "description_full": "Places the components of a board, routes it, and can make the board smaller step by step for as long as every size routes with no faults. The router negotiates congestion on a fine grid (exact pad shapes, push-and-shove) and is followed by a gridless finishing step (any-angle pull-tight, leftover nets, rounded corners). Rules come from the board: track width, clearance and via size per net class, copper thickness, zones as planes and ground pours. A wide track that changes layer gets several vias in parallel. Components can be held in place: locked, kept at a distance from a corner, held to an edge and free to slide along it, or placed beside another component. Every result goes into the open board as one undo step and is checked with KiCad's design rule check. All nets are routed by the plugin; manual routing is not retained. The engine is written in Rust and shipped inside the package.",
+  "identifier": "com.github.rschiefarch.place-route",
+  "type": "plugin",
+  "author": {
+    "name": "rschiefarch",
+    "contact": {
+      "web": "https://github.com/rschiefarch/place-route-kicad"
+    }
+  },
+  "license": "GPL-3.0",
+  "resources": {
+    "homepage": "https://github.com/rschiefarch/place-route-kicad"
+  },
+  "versions": [
+    {
+      "version": "0.4.0",
+      "status": "testing",
+      "kicad_version": "10.0",
+      "runtime": "ipc",
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "download_url": "https://github.com/rschiefarch/place-route-kicad/releases/download/v0.4.0/place-route-kicad-0.4.0.zip",
+      "download_sha256": "6144bcdeb9990fb0642689dab3cc657c2775878cc4f6132b63b7ef0620a45b1b",
+      "download_size": 8209904,
+      "install_size": 17931902
+    }
+  ],
+  "tags": [
+    "autorouter",
+    "placement",
+    "routing",
+    "shrink"
+  ]
+}
