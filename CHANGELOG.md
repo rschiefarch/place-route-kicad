@@ -11,6 +11,8 @@
   the plugin's window is gone: the net classes say it.
 - `Colocate` footprint field: a part is placed beside the part it names (a bypass capacitor beside one
   particular chip, a crystal beside its chip).
+- Option, off by default: scale steps may follow the route of the previous size as a preference (a tick box in
+  the window, `guide=1` on the command line). Steps are faster; tracks are somewhat longer.
 - `test/via_groups.py`: counts the vias at every layer change of a routed board against the rule.
 - Test bench (`test/`): three test boards, `run.sh`, `run_all.sh` and a report of times, cycles and results.
 - `plugin/place_board.py`: the Place action from the command line.

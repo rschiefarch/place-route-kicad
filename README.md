@@ -306,6 +306,7 @@ action are disabled, and all settings are disabled while a run is in progress.
 | **step** | automatic | The reduction applied by each shrink step. *automatic* applies 8% after an easy route, 5% after a moderate one, and 3% after a difficult one and after the first size that fails. A fixed 3, 5 or 8% can be selected instead. |
 | **Place on W x H mm** | calculated from the components | The board size on which Place works. The suggested value is a relaxed size intended for automatic shrinking: courtyards cover about a third of the board, in the proportions of the existing outline. For a run without shrinking it is too large and should be reduced to the intended board size. **Present size** enters the size of the existing outline. See [Board size for Place](#board-size-for-place). |
 | **Clear lanes get shallower when the parts stop fitting** | on | Place reserves a clear lane in front of fine-pitch pin rows for the tracks that leave them. When the board is reduced and the components no longer fit, these lanes are made shallower in steps, down to a lower limit derived from the via and clearance rules. |
+| **Shrink steps follow the previous route (faster)** | off | By default each scale step routes the board from an empty state, which gives the shortest tracks. With this option each scale step uses the route of the previous size as a preference: every net tends to follow its earlier path. In one measurement a step took less than half the time, with about 6% more track length and 9% more vias. See [Shrinking](#shrinking). |
 | **Locked connectors may slide along their edge** | off | Every locked footprint that has connections may slide along its nearest edge, as if it had `Place` = `edge`. Locked footprints without connections, such as mounting holes, remain with their corner. See [Holding parts in place](#holding-parts-in-place). |
 | **Smallest edge push** | 1.0 mm | When scaling stops, the loop pushes one edge at a time inwards. A push smaller than this value is not attempted, and that edge is complete. |
 | **Finishing step** | on | Runs the gridless finishing step after the grid router. It should remain enabled except to inspect the grid router's result alone. |
@@ -568,7 +569,11 @@ The loop proceeds in this order:
    reduction is taken mainly from the emptiest columns and rows of the board, so that the crowded centre retains
    its room. Held components follow their corner or edge. If the components no longer fit, the clear lanes are
    made shallower first, and only then are the components compacted.
-2. **Route** and check. After a scale step the board is routed from an empty state.
+2. **Route** and check. After a scale step the board is routed from an empty state. This is the default because
+   it gives the shortest tracks and fewest vias at each size. Optionally (**Shrink steps follow the previous
+   route** in the window, `guide=1` on the command line) the route of the previous size is used as a preference:
+   each earlier track is carried to the new positions of its net's pads, and the search favours cells near it.
+   The board is still routed completely; steps are faster, and tracks somewhat longer.
 3. **On faults, perturb.** In turn: route again from the retained tracks; remove and re-route the tracks near the
    faults; allow small components within 4, 6, 9 and 13 mm of the faults to move. Tracks away from the faults
    are retained, so these routes are fast. A size is abandoned after three consecutive perturbations without a
@@ -614,9 +619,13 @@ python3 plugin/route_action.py --file board.kicad_pcb out.kicad_pcb
 
 # route and shrink a placed board (components as placed); out.kicad_pcb is the smallest fault-free board
 python3 plugin/shrink_board.py board.kicad_pcb out.kicad_pcb shrink=both
+
+# the same, with each scale step following the route of the previous size (faster, somewhat longer tracks)
+python3 plugin/shrink_board.py board.kicad_pcb out.kicad_pcb shrink=both guide=1
 ```
 
-Each script prints its options when run without arguments.
+Each script prints its options when run without arguments. `route_action.py --file` accepts `--guide` to preset
+the same option in the window, and `test/run.sh BOARD loop guide=1` passes it to the test bench.
 
 ## Limits of this version
 

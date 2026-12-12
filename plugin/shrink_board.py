@@ -4,7 +4,7 @@
 """Place-and-route loop from the command line: route, perturb on faults, shrink while allowed.
 
 Usage: python3 shrink_board.py board.kicad_pcb out.kicad_pcb [shrink=both|x|y|none] [step=0.97] [work=DIR]
-                               [rounds=60] [arcs=1.0] [patience=3] [far=6] [max_cycles=200]
+                               [rounds=60] [arcs=1.0] [patience=3] [far=6] [max_cycles=200] [guide=0|1]
 
 The source board is only read. out.kicad_pcb is the smallest perfect board found (written after every
 perfect cycle, so stopping the run keeps the last one). Exit code 0 if at least one perfect board was found."""

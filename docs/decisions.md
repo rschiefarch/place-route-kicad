@@ -91,3 +91,6 @@ Choices made when the plugin was moved into its own repository (2026-12-12). Eac
     The guided routes are longer and have more vias (about 6% and 9% at the shared size), and the gap grows
     with each step: the detours of a larger board are carried along. Whether that costs board size at the end
     of a full loop is not measured. Off by default until a full loop has been compared.
+  - Owner's decision (2026-12-12): from scratch stays the default; the guide can be turned on in the window
+    (tick box "Shrink steps follow the previous route (faster)"), with `guide=1` on `shrink_board.py` and
+    `test/run.sh`, and with `--guide` on `route_action.py`.

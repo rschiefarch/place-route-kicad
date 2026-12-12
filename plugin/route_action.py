@@ -10,7 +10,7 @@ It talks to the running KiCad through the `kipy` package (kicad-python):
   2. runs the router and the finishing step as separate programs, with progress and Cancel (window.py);
   3. puts the tracks and vias into the open board as one undo step per update, and refills the zones.
 
-For testing without KiCad:  python3 route_action.py --file board.kicad_pcb routed.kicad_pcb [--auto] [--place|--both] [--shrink both] [--slide] [--stay]
+For testing without KiCad:  python3 route_action.py --file board.kicad_pcb routed.kicad_pcb [--auto] [--place|--both] [--shrink both] [--slide] [--guide] [--stay]
 """
 import json, os, sys
 
@@ -146,6 +146,7 @@ def main():
         if '--shrink' in a: w.v_shrink.set(a[a.index('--shrink') + 1])
         if '--keep' in a: w.v_action.set(w.ACTIONS[3][1]); w.enable()
         if '--slide' in a: w.v_slide.set(True)
+        if '--guide' in a: w.v_guide.set(True)
         if '--tries' in a: w.v_tries.set(a[a.index('--tries') + 1])
         print(w.mainloop()); return
     try:
@@ -160,6 +161,7 @@ def main():
     w = window.Window(backend, auto=mode)
     if '--shrink' in a: w.v_shrink.set(a[a.index('--shrink') + 1])      # for tests: preset the Shrink choice
     if '--slide' in a: w.v_slide.set(True)      # for tests: locked connectors may slide along their edge
+    if '--guide' in a: w.v_guide.set(True)      # shrink steps follow the previous route
     if '--keep' in a: w.v_action.set(w.ACTIONS[3][1]); w.enable()
     if '--tries' in a: w.v_tries.set(a[a.index('--tries') + 1])      # for tests: the number of test boards
     w.mainloop()      # --auto: start routing without waiting for the button

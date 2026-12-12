@@ -135,6 +135,10 @@ class Window:
         self.v_lane = tk.BooleanVar(value=True); self.v_push = tk.StringVar(value='1.0')
         c = ttk.Checkbutton(o, text='Clear lanes get shallower\nwhen the parts stop fitting', variable=self.v_lane); c.pack(anchor='w', pady=(2, 0))
         self.only[c] = ('both', 'shrink')
+        # scale steps route from nothing (the default); ticked, each follows the route of the size before as a
+        # preference: quicker steps, somewhat longer tracks (docs/decisions.md, 2026-12-12)
+        self.v_guide = tk.BooleanVar(value=False)
+        c = ttk.Checkbutton(o, text='Shrink steps follow the\nprevious route (faster)', variable=self.v_guide); c.pack(anchor='w', pady=(2, 0)); self.only[c] = ('both', 'shrink')
         self.v_slide = tk.BooleanVar(value=False)
         c = ttk.Checkbutton(o, text='Locked connectors may slide\nalong their edge', variable=self.v_slide); c.pack(anchor='w', pady=(2, 0))
         self.only[c] = ('place', 'both', 'keep')
@@ -347,7 +351,7 @@ class Window:
         os.environ['ROUTERALG_LOCK_SLIDE'] = '1' if self.v_slide.get() else '0'      # read by parts_export.py
         opts = dict(finish=self.v_finish.get(), arcs=arcs, rounds=rounds, stitch=self.v_stitch.get(), early=self.v_early.get(),
                     shrink=self.v_shrink.get(), step=min(0.995, max(0.8, step)), auto_step=auto, slide_min=push,
-                    lane_auto=self.v_lane.get(), via=None,
+                    lane_auto=self.v_lane.get(), via=None, guide=self.v_guide.get(),
                     replace=self.v_replace.get(), keep=self.keep())      # read here: the working thread must not touch the window
         try: opts['size'] = (round(float(self.v_w.get()), 1), round(float(self.v_h.get()), 1)) if self.v_w.get() and self.v_h.get() else None
         except ValueError:
