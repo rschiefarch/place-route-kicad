@@ -9,7 +9,7 @@ A KiCad plugin that places the parts of a board, routes it, and can make the boa
 as every size still routes with no faults. It works on your open board in KiCad's PCB editor. Every result goes in
 as one undo step, so you can always step back.
 
-**Written as much as possible in RUST** &nbsp; <a href="https://www.youtube.com/watch?v=OFpMEtBTxHU"><img src="docs/images/written_in_rust.png" alt="Written as much as possible in RUST (video)" height="120" align="middle"></a>
+**Written as much as possible in RUST** &nbsp; <a href="https://www.youtube.com/watch?v=OFpMEtBTxHU"><img src="docs/images/written_in_rust.png" alt="Written as much as possible in RUST (video)" height="40" align="middle"></a>
 
 ![The four-copy test board (283 parts, 737 nets) placed, routed and shrunk to 123.9 x 109.9 mm, perfect](docs/images/quad_123.9x109.9_routed.png)
 
