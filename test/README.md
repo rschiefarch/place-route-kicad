@@ -64,6 +64,10 @@ Each run gets a folder `test/results/BOARD-MODE-DATE-TIME/` (not in git):
 `python3 test/report.py RESULT_FOLDER [REFERENCE]` prints the report again, for example for a run that was
 stopped.
 
+`/usr/bin/python3 test/via_groups.py ROUTED.kicad_pcb` checks a routed board's vias against its track widths:
+every layer change of a wide track must have enough vias in parallel (see the README, "Wide tracks that change
+layer"). Give a net class a wide track in a copy of a test board to try it.
+
 ## Reference results
 
 `test/reference/` is for reference reports, `BOARD-MODE.txt`; `run.sh` compares each new run with the matching

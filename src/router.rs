@@ -44,6 +44,7 @@ pub struct Params {
     pub full_every: usize,
     pub margin: f64, // < 0: automatic (see R::new)
     pub grid: f64,    // > 0: override the problem's grid, mm
+    pub vias: bool,   // a wide track gets several vias in parallel at a layer change (see R::new)
     pub neck: bool,   // allow narrowing near own pads (width from the problem's rules.neck)
     pub neck_d: f64,  // how far from its pads a track may stay narrow, mm
     pub shove: bool,  // push-and-shove for whatever negotiation leaves contested
@@ -102,6 +103,7 @@ impl Default for Params {
             full_every: 10,
             margin: -1.0,
             grid: 0.0,
+            vias: true,
             neck: true,
             neck_d: 1.0,
             shove: true,
@@ -160,6 +162,7 @@ impl Params {
             "hweight" => self.hweight = f() as f32,
             "full_every" => self.full_every = (f() as usize).max(1),
             "margin" => self.margin = f(),
+            "vias" => self.vias = f() != 0.0,
             "neck" => self.neck = f() != 0.0,
             "grid" => self.grid = f(),
             "neck_d" => self.neck_d = f(),
@@ -207,7 +210,17 @@ struct Net {
     zone: Vec<u32>, // cells where this net may narrow to the neck width
     plane: Option<usize>, // layer this net owns as a plane
     fan: Vec<Vec<u32>>,   // fixed via stubs beside its SMD pads (ground, plane nets)
-    vh: Vec<usize>, // via cells of the placed copper, stamped in the hole map
+    vh: Vec<usize>, // hole cells of the placed copper's vias, stamped in the hole maps
+    // this net's via (its net class's size) and, for a wide track, the group of vias a layer change gets
+    via_r: f64,            // pad radius of one via
+    via_drill: f64,        // its hole
+    vsi: usize,            // probe radius index of one via
+    hk: usize,             // index of its hole size (hole-spacing maps)
+    offs: Vec<(i32, i32)>, // hole positions of a layer change, in cells from the path's cell ([(0, 0)]: one via)
+    vfr: f64,              // radius of the disc that holds the whole group
+    vri: usize,            // probe radius index of that disc
+    clr: f64,              // this net's clearance (its net class's); between two nets the larger one counts
+    nri: Option<usize>,    // probe index of its neck width, if it may narrow
     failed: bool,
     blocked: bool,
     span: f64,
@@ -248,13 +261,17 @@ pub struct R {
     n2: usize,
     w: f64,
     h: f64,
+    #[allow(dead_code)]
     clr: f64,
     margin: f64,
     via_r: f64,
     via_cost: f32,
     turn: f32,
     iso: (f64, f64, f64, f64),
+    // probe classes: copper of half width radii[k] that needs clearance rcl[k]
     radii: Vec<f64>,
+    rcl: Vec<f64>,
+    cmax: f64, // the largest clearance of any net
     vr: usize,
     nl: usize,      // copper layers
     rl: Vec<usize>, // layers that carry tracks (not planes)
@@ -286,21 +303,65 @@ pub struct R {
     nz: Vec<u32>,
     nzep: u32,
     cur_neck: Option<usize>,
-    // drilled-hole spacing: cells where a new via's hole would be too close to an existing via's hole
-    holes: Vec<u16>,
-    hole_sp: f64,
+    // drilled-hole spacing, one map per hole size in use: cells where a new hole of that size would be too
+    // close to an existing via's hole
+    holes: Vec<Vec<u16>>,
+    hole_d: Vec<f64>,  // the hole sizes; [0] is the board's own via
+    hole_gap: f64,     // wall to wall, with the rounding margin
     via_drill: f64,
+    // the via in force (set with the neck zone, see set_neck / set_via): probe index, copper radius, hole
+    // cells, hole size index, price factor
+    cv_ri: usize,
+    cv_r: f64,
+    cv_offs: Vec<(i32, i32)>,
+    cv_hk: usize,
+    cv_cost: f32,
     fc: Option<(usize, usize)>, // first conflict found by conflicts(): (branch, position)
     gt: Option<(usize, Vec<usize>)>, // ground tree in the hard copper: index of its first shape, its vias
     spk: Vec<(usize, usize, f64, f64)>, // spoke reservations in the hard copper: (net, shape index, pad x, y)
     walled: Vec<(f64, f64)>,            // pads a net could not reach even through other tracks
 }
 
-fn rid(radii: &mut Vec<f64>, r: f64) -> usize {
-    if let Some(k) = radii.iter().position(|&x| (x - r).abs() < 1e-6) {
+/// Hole positions of `n` vias in parallel, in grid cells from the cell where the track changes layer: the
+/// corners of a regular polygon, each moved to the grid, no two closer than `pitch` (mm), as tight as that
+/// allows. One via sits on the cell itself.
+fn via_group(n: usize, pitch: f64, g: f64) -> Vec<(i32, i32)> {
+    if n <= 1 {
+        return vec![(0, 0)];
+    }
+    let pi = std::f64::consts::PI;
+    let mut r = pitch / (2.0 * (pi / n as f64).sin());
+    loop {
+        let mut best: Option<(f64, Vec<(i32, i32)>)> = None;
+        for turn in 0..8 {
+            let a0 = turn as f64 * pi / (4.0 * n as f64);
+            let pts: Vec<(i32, i32)> = (0..n)
+                .map(|k| {
+                    let a = a0 + 2.0 * pi * k as f64 / n as f64;
+                    ((r * a.cos() / g).round() as i32, (r * a.sin() / g).round() as i32)
+                })
+                .collect();
+            let apart = (0..n).all(|a| (0..a).all(|b| (((pts[a].0 - pts[b].0).pow(2) + (pts[a].1 - pts[b].1).pow(2)) as f64).sqrt() * g >= pitch - 1e-9));
+            if apart {
+                let far = pts.iter().map(|&(i, j)| ((i * i + j * j) as f64).sqrt()).fold(0.0, f64::max);
+                if best.as_ref().map_or(true, |b| far < b.0) {
+                    best = Some((far, pts));
+                }
+            }
+        }
+        if let Some((_, pts)) = best {
+            return pts;
+        }
+        r += g / 4.0;
+    }
+}
+
+fn rid(radii: &mut Vec<f64>, rcl: &mut Vec<f64>, r: f64, c: f64) -> usize {
+    if let Some(k) = (0..radii.len()).find(|&k| (radii[k] - r).abs() < 1e-6 && (rcl[k] - c).abs() < 1e-6) {
         k
     } else {
         radii.push(r);
+        rcl.push(c);
         radii.len() - 1
     }
 }
@@ -333,7 +394,9 @@ impl R {
         // centre by at most g*g / (4 * distance), and the distance is never under the clearance; 0.005 mm is
         // for rounding. (Until 2026-12-09 this was half a cell diagonal, 0.076 mm on the 0.1 mm grid, which
         // closed both grid lines through a 0.5 mm pitch pin that sits 0.05 mm off the grid.)
-        let margin = if p.margin >= 0.0 { p.margin } else { g * g / (4.0 * clr) + 0.005 };
+        // (with a clearance per net class, the smallest one sets this)
+        let cmin = pj.get("nets").a().iter().fold(clr, |m, nj| match nj.get("clr") { J::Num(v) if *v > 0.0 => m.min(*v), _ => m });
+        let margin = if p.margin >= 0.0 { p.margin } else { g * g / (4.0 * cmin) + 0.005 };
         let outline = poly_of(pj.get("outline"));
         let (w, h) = (outline.x1, outline.y1);
         let nx = (w / g).ceil() as usize + 1;
@@ -341,13 +404,36 @@ impl R {
         let n2 = nx * ny;
 
         let mut radii = vec![];
+        let mut rcl = vec![];
+        let neck_w = if p.neck { match ru.get("neck") { J::Num(x) => *x, _ => 0.0 } } else { 0.0 };
         let via_drill = ru.get("via_drill").f();
+        // Vias in parallel where a wide track changes layer: one via carries what its plated wall carries
+        // (wall section = pi x hole x plating), a track what its section carries (width x copper thickness).
+        // A track gets as many vias as make up its own section, 8 at most. Rules cu and plating in mm
+        // (35 um copper, 20 um plating if the problem names none); vias=0 turns it off.
+        let fnum = |k: &str, d: f64| match ru.get(k) { J::Num(v) => *v, _ => d };
+        let (cu, plating) = (fnum("cu", 0.035), fnum("plating", 0.02));
+        let mut hole_d = vec![via_drill];
         let mut nets = vec![];
         let mut netidx = HashMap::new();
         for nj in pj.get("nets").a() {
             let name = nj.get("name").s().to_string();
             let wd = nj.get("width").f();
-            let ri = rid(&mut radii, wd / 2.0);
+            let nclr = match nj.get("clr") { J::Num(v) if *v > 0.0 => *v, _ => clr };
+            let ri = rid(&mut radii, &mut rcl, wd / 2.0, nclr);
+            let nri = if neck_w > 0.0 && wd > neck_w + 1e-9 { Some(rid(&mut radii, &mut rcl, neck_w / 2.0, nclr)) } else { None };
+            // the net class's own via, if the problem gives one
+            let nvr = match nj.get("via_d") { J::Num(v) if *v > 0.0 => *v / 2.0, _ => via_r };
+            let nvd = match nj.get("via_drill") { J::Num(v) if *v > 0.0 => *v, _ => via_drill };
+            let hk = match hole_d.iter().position(|&d| (d - nvd).abs() < 1e-6) {
+                Some(k) => k,
+                None => { hole_d.push(nvd); hole_d.len() - 1 }
+            };
+            let nv = if p.vias { ((wd * cu / (std::f64::consts::PI * nvd * plating) - 1e-6).ceil() as usize).clamp(1, 8) } else { 1 };
+            let offs = via_group(nv, (nvd + 0.25 + 0.02).max(2.0 * nvr), g);
+            let vfr = offs.iter().map(|&(i, j)| ((i * i + j * j) as f64).sqrt() * g).fold(0.0, f64::max) + nvr;
+            let vsi = rid(&mut radii, &mut rcl, nvr, nclr);
+            let vri = rid(&mut radii, &mut rcl, vfr, nclr);
             netidx.insert(name.clone(), nets.len());
             nets.push(Net {
                 name,
@@ -364,14 +450,33 @@ impl R {
                 plane: match nj.get("plane") { J::Num(x) if *x >= 0.0 => Some(*x as usize), _ => None },
                 fan: vec![],
                 vh: vec![],
+                via_r: nvr,
+                via_drill: nvd,
+                vsi,
+                hk,
+                offs,
+                vfr,
+                vri,
+                clr: nclr,
+                nri,
                 failed: false,
                 blocked: false,
                 span: 0.0,
             });
         }
-        let vr = rid(&mut radii, via_r);
-        let neck_w = if p.neck { match ru.get("neck") { J::Num(x) => *x, _ => 0.0 } } else { 0.0 };
-        let rn = if neck_w > 0.0 && nets.iter().any(|n: &Net| n.w > neck_w + 1e-9) { Some(rid(&mut radii, neck_w / 2.0)) } else { None };
+        {
+            let mut seen: Vec<(i64, i64, usize)> = vec![];
+            for n in &nets {
+                let key = ((n.w * 1000.0).round() as i64, (n.via_drill * 1000.0).round() as i64, n.offs.len());
+                if n.offs.len() > 1 && !seen.contains(&key) {
+                    seen.push(key);
+                    println!("{} mm tracks: {} vias of {}/{} mm at every layer change (within {:.2} mm)", n.w, n.offs.len(), 2.0 * n.via_r, n.via_drill, n.vfr);
+                }
+            }
+        }
+        let vr = rid(&mut radii, &mut rcl, via_r, clr);
+        let rn = nets.iter().find_map(|n: &Net| n.nri); // Some: at least one net may narrow
+        let cmax = nets.iter().fold(clr, |m, n: &Net| m.max(n.clr));
         let nr = radii.len();
         let nl = match pj.get("layers") { J::Num(x) => *x as usize, _ => 2 };
         if p.max_exp == 0 {
@@ -396,6 +501,8 @@ impl R {
             via_r,
             iso,
             radii,
+            rcl,
+            cmax,
             vr,
             nl,
             rl,
@@ -426,9 +533,15 @@ impl R {
             nz: vec![0; n2],
             nzep: 0,
             cur_neck: None,
-            holes: vec![0; n2],
-            hole_sp: via_drill + 0.25 + 0.02,
+            holes: hole_d.iter().map(|_| vec![0; n2]).collect(),
+            hole_d,
+            hole_gap: 0.25 + 0.02,
             via_drill,
+            cv_ri: vr,
+            cv_r: via_r,
+            cv_offs: vec![(0, 0)],
+            cv_hk: 0,
+            cv_cost: 1.0,
             fc: None,
             gt: None,
             spk: vec![],
@@ -546,10 +659,11 @@ impl R {
                 r.nets[n].zone = z;
             }
         }
-        r.stamp(&nonet, 1, true);
+        r.stamp(&nonet, 1, true, clr);
         for n in 0..r.nets.len() {
             let hs = std::mem::take(&mut r.nets[n].hard);
-            r.stamp(&hs, 1, true);
+            let c = r.nets[n].clr;
+            r.stamp(&hs, 1, true, c);
             r.nets[n].hard = hs;
         }
         r.reserve_all_spokes();
@@ -593,28 +707,69 @@ impl R {
         }
     }
 
-    /// Add (+1) or remove (-1) vias in the hole-spacing map (counted per via, whatever the net).
-    fn hole_stamp(&mut self, vias: &[usize], delta: i32) {
-        let d = self.hole_sp;
-        for &c in vias {
-            let (x, y) = self.xy(c);
-            for (j, i) in self.window(x - d, y - d, x + d, y + d) {
-                let (cx, cy) = (i as f64 * self.g, j as f64 * self.g);
-                if (cx - x).powi(2) + (cy - y).powi(2) < d * d {
-                    let a = &mut self.holes[j * self.nx + i];
-                    *a = (*a as i32 + delta).max(0) as u16;
+    /// Add (+1) or remove (-1) drilled holes of size index `hk` at the cells `holes` in the hole-spacing maps
+    /// (counted per hole, whatever the net). Map k says where a hole of size k would be too close.
+    fn hole_stamp(&mut self, holes: &[usize], delta: i32, hk: usize) {
+        for k in 0..self.hole_d.len() {
+            let d = (self.hole_d[hk] + self.hole_d[k]) / 2.0 + self.hole_gap;
+            for &c in holes {
+                let (x, y) = self.xy(c);
+                for (j, i) in self.window(x - d, y - d, x + d, y + d) {
+                    let (cx, cy) = (i as f64 * self.g, j as f64 * self.g);
+                    if (cx - x).powi(2) + (cy - y).powi(2) < d * d {
+                        let a = &mut self.holes[k][j * self.nx + i];
+                        *a = (*a as i32 + delta).max(0) as u16;
+                    }
                 }
             }
         }
     }
 
+    /// The via in force: net n's group of vias for a layer change of its track (`group`), or its single via
+    /// (fan-out stubs, stitching); None: the board's own single via.
+    fn set_via(&mut self, n: Option<usize>, group: bool) {
+        match n {
+            Some(n) if group => {
+                let t = &self.nets[n];
+                self.cv_ri = t.vri;
+                self.cv_r = t.vfr;
+                self.cv_hk = t.hk;
+                self.cv_cost = t.offs.len() as f32;
+                self.cv_offs = t.offs.clone();
+            }
+            Some(n) => {
+                let t = &self.nets[n];
+                self.cv_ri = t.vsi;
+                self.cv_r = t.via_r;
+                self.cv_hk = t.hk;
+                self.cv_cost = 1.0;
+                self.cv_offs = vec![(0, 0)];
+            }
+            None => {
+                self.cv_ri = self.vr;
+                self.cv_r = self.via_r;
+                self.cv_hk = 0;
+                self.cv_cost = 1.0;
+                self.cv_offs = vec![(0, 0)];
+            }
+        }
+    }
+
+    /// The hole cells of the via in force for layer changes at the cells `vias`.
+    fn vholes(&self, vias: &[usize]) -> Vec<usize> {
+        let nx = self.nx as i32;
+        vias.iter().flat_map(|&c| self.cv_offs.iter().map(move |&(i, j)| (c as i32 + j * nx + i) as usize)).collect()
+    }
+
     /// Add (+1) or remove (-1) one net's copper in the hard or soft maps. All shapes passed together count once.
-    fn stamp(&mut self, shapes: &[Shape], delta: i32, hard: bool) {
+    /// Add (+1) or remove (-1) copper that needs clearance `c` (its net's) in the occupancy maps. Between two
+    /// nets the larger clearance counts, as in KiCad.
+    fn stamp(&mut self, shapes: &[Shape], delta: i32, hard: bool, c: f64) {
         self.sid += 1;
         let id = self.sid;
         let (g, nx) = (self.g, self.nx);
         for ri in 0..self.radii.len() {
-            let d = self.clr + self.radii[ri] + self.margin;
+            let d = c.max(self.rcl[ri]) + self.radii[ri] + self.margin;
             for s in shapes {
                 let (x0, y0, x1, y1) = s.bbox();
                 let win = self.window(x0 - d, y0 - d, x1 + d, y1 + d);
@@ -686,9 +841,10 @@ impl R {
     }
     /// Select whose neck zone applies (None: no narrowing).
     fn set_neck(&mut self, n: Option<usize>) {
+        self.set_via(n, true);
         self.nzep += 1;
         self.cur_neck = None;
-        if let (Some(n), Some(rn)) = (n, self.rn) {
+        if let (Some(n), Some(rn)) = (n, n.and_then(|n| self.nets[n].nri)) {
             if !self.nets[n].zone.is_empty() {
                 for k in 0..self.nets[n].zone.len() {
                     let c = self.nets[n].zone[k] as usize;
@@ -713,11 +869,20 @@ impl R {
     }
     #[inline]
     fn via_ok(&self, c: usize, field: bool, hard_only: bool) -> bool {
-        let v = self.vr;
-        self.holes[c] == 0
-            && (field || !self.isob[v][c])
-            && (0..self.nl).all(|l| {
-                !self.padnear[l][c] && !self.block[v][l][c] && self.hard[v][l][c] == 0 && (!hard_only || self.soft[v][l][c] == 0)
+        // the via in force (set_via): its disc clear on every layer, and every hole of the group clear of other
+        // holes and off the pads. The disc keeps clear of the board edge, so the hole cells are on the board.
+        let v = self.cv_ri;
+        let (nx, ny) = (self.nx as i32, self.ny as i32);
+        let (ci, cj) = ((c % self.nx) as i32, (c / self.nx) as i32);
+        (field || !self.isob[v][c])
+            && (0..self.nl).all(|l| !self.block[v][l][c] && self.hard[v][l][c] == 0 && (!hard_only || self.soft[v][l][c] == 0))
+            && self.cv_offs.iter().all(|&(i, j)| {
+                let (hi, hj) = (ci + i, cj + j);
+                if hi < 0 || hj < 0 || hi >= nx || hj >= ny {
+                    return false;
+                }
+                let h = (hj * nx + hi) as usize;
+                self.holes[self.cv_hk][h] == 0 && (0..self.nl).all(|l| !self.padnear[l][h])
             })
     }
 
@@ -824,7 +989,7 @@ impl R {
                 }
             }
             if allow_via && self.via_ok(c, field, hard_only) {
-                let occ: f32 = rl.iter().map(|&q| self.soft[self.vr][q][c] as f32).sum();
+                let occ: f32 = rl.iter().map(|&q| self.soft[self.cv_ri][q][c] as f32).sum();
                 for &l2 in &rl {
                     if l2 == l {
                         continue;
@@ -834,7 +999,7 @@ impl R {
                         continue;
                     }
                     let hist = if use_hist { self.histv[c] } else { 0.0 };
-                    let ng = it.g + (self.via_cost + hist) * (1.0 + pf * occ);
+                    let ng = it.g + (self.via_cost * self.cv_cost + hist) * (1.0 + pf * occ);
                     if self.seen[m] != ep || ng < self.gc[m] {
                         self.seen[m] = ep;
                         self.gc[m] = ng;
@@ -858,7 +1023,7 @@ impl R {
             return Ok(());
         }
         let hs = std::mem::take(&mut self.nets[n].hard);
-        self.stamp(&hs, -1, true);
+        self.stamp(&hs, -1, true, self.nets[n].clr);
         self.set_forced(&pads);
         self.set_neck(Some(n));
         let (cx, cy) = (
@@ -901,7 +1066,8 @@ impl R {
                         .filter(|&q| path[q - 1] as usize / self.n2 != path[q] as usize / self.n2)
                         .map(|q| path[q] as usize % self.n2)
                         .collect();
-                    self.hole_stamp(&nv, 1);
+                    let nv = self.vholes(&nv);
+                    self.hole_stamp(&nv, 1, self.cv_hk);
                     tmp_vias.extend(nv);
                     paths.push(path);
                 }
@@ -935,8 +1101,8 @@ impl R {
                 }
             }
         }
-        self.hole_stamp(&tmp_vias, -1);
-        self.stamp(&hs, 1, true);
+        self.hole_stamp(&tmp_vias, -1, self.cv_hk);
+        self.stamp(&hs, 1, true, self.nets[n].clr);
         self.nets[n].hard = hs;
         self.nets[n].paths = paths;
         res
@@ -1041,7 +1207,7 @@ impl R {
         }
         for c in vias {
             let (x, y) = self.xy(c);
-            s.push(Shape::Cap { ax: x, ay: y, bx: x, by: y, r: self.via_r, lm: self.allm });
+            s.push(Shape::Cap { ax: x, ay: y, bx: x, by: y, r: self.cv_r, lm: self.allm });
         }
         s
     }
@@ -1053,7 +1219,7 @@ impl R {
         }
         self.lift(n);
         let hs = std::mem::take(&mut self.nets[n].hard);
-        self.stamp(&hs, -1, true);
+        self.stamp(&hs, -1, true, self.nets[n].clr);
         let (ri, field, n2) = (self.nets[n].ri, self.nets[n].field, self.n2);
         let mut stay: HashSet<u32> = HashSet::new();
         let mut seen: HashSet<u32> = HashSet::new();
@@ -1067,7 +1233,7 @@ impl R {
                 }
             }
         }
-        self.stamp(&hs, 1, true);
+        self.stamp(&hs, 1, true, self.nets[n].clr);
         self.nets[n].hard = hs;
         let before = self.nets[n].zone.len();
         self.nets[n].zone.retain(|c| !seen.contains(c) || stay.contains(c));
@@ -1078,17 +1244,18 @@ impl R {
 
     fn lift(&mut self, n: usize) {
         let s = std::mem::take(&mut self.nets[n].soft);
-        self.stamp(&s, -1, false);
+        self.stamp(&s, -1, false, self.nets[n].clr);
         let vh = std::mem::take(&mut self.nets[n].vh);
-        self.hole_stamp(&vh, -1);
+        self.hole_stamp(&vh, -1, self.nets[n].hk);
     }
     fn place(&mut self, n: usize) {
         self.set_neck(Some(n));
         let s = self.path_shapes(&self.nets[n].paths, self.nets[n].w);
-        self.stamp(&s, 1, false);
+        self.stamp(&s, 1, false, self.nets[n].clr);
         self.nets[n].soft = s;
         let (_, vh) = self.segs(&self.nets[n].paths, self.nets[n].w);
-        self.hole_stamp(&vh, 1);
+        let vh = self.vholes(&vh);
+        self.hole_stamp(&vh, 1, self.nets[n].hk);
         self.nets[n].vh = vh;
     }
 
@@ -1100,10 +1267,10 @@ impl R {
         let pads = self.nets[n].pads.clone();
         self.set_forced(&pads);
         self.set_neck(Some(n));
-        let (ri, n2, v) = (self.nets[n].ri, self.n2, self.vr);
+        let (ri, n2, v) = (self.nets[n].ri, self.n2, self.nets[n].vri);
         let mut cnt = 0;
         let hs = std::mem::take(&mut self.nets[n].hard); // own pads and fixed copper are not a conflict
-        self.stamp(&hs, -1, true);
+        self.stamp(&hs, -1, true, self.nets[n].clr);
         let paths = std::mem::take(&mut self.nets[n].paths);
         for (pi, p) in paths.iter().enumerate() {
             for (k, &node) in p.iter().enumerate() {
@@ -1137,7 +1304,7 @@ impl R {
             }
         }
         self.nets[n].paths = paths;
-        self.stamp(&hs, 1, true);
+        self.stamp(&hs, 1, true, self.nets[n].clr);
         self.nets[n].hard = hs;
         cnt
     }
@@ -1209,9 +1376,9 @@ impl R {
         for n in nets {
             let drop: HashSet<usize> = self.spk.iter().filter(|e| e.0 == n && close(e.2, e.3)).map(|e| e.1).collect();
             let hs = std::mem::take(&mut self.nets[n].hard);
-            self.stamp(&hs, -1, true);
+            self.stamp(&hs, -1, true, self.nets[n].clr);
             let hs: Vec<Shape> = hs.into_iter().enumerate().filter(|(i, _)| !drop.contains(i)).map(|(_, s)| s).collect();
-            self.stamp(&hs, 1, true);
+            self.stamp(&hs, 1, true, self.nets[n].clr);
             self.nets[n].hard = hs;
             for e in self.spk.iter_mut().filter(|e| e.0 == n) {
                 e.1 -= drop.iter().filter(|&&d| d < e.1).count();
@@ -1224,7 +1391,7 @@ impl R {
         const L: f64 = 0.75; // thermal gap 0.3 + a little pour beyond it
         const HW: f64 = 0.25; // half the 0.4 mm spoke, plus a little
         let hs = std::mem::take(&mut self.nets[gn].hard);
-        self.stamp(&hs, -1, true);
+        self.stamp(&hs, -1, true, self.nets[gn].clr);
         let r0 = self.radii.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
         let mut add = vec![];
         for k in self.nets[gn].pads.clone() {
@@ -1278,7 +1445,7 @@ impl R {
             self.spk.push((gn, hs.len(), px, py));
             hs.push(sh);
         }
-        self.stamp(&hs, 1, true);
+        self.stamp(&hs, 1, true, self.nets[gn].clr);
         self.nets[gn].hard = hs;
         println!("{}: {n} thermal spoke paths kept clear", self.nets[gn].name);
     }
@@ -1288,10 +1455,11 @@ impl R {
         let (ri, w, field) = (self.nets[gn].ri, self.nets[gn].w, self.nets[gn].field);
         let is_plane = self.nets[gn].plane.is_some();
         let hs = std::mem::take(&mut self.nets[gn].hard);
-        self.stamp(&hs, -1, true);
+        self.stamp(&hs, -1, true, self.nets[gn].clr);
         // narrow beside fine-pitch pads, as signal tracks are: a full-width supply track cannot leave a pad that
         // sits off the grid between two neighbours (seen: 39 of 43 pads without a fan-out via were such pads)
         self.set_neck(if self.p.fan_neck { Some(gn) } else { None });
+        self.set_via(Some(gn), false); // each pad's own via: one, of the net's size
         let mut paths = vec![];
         let mut missed = 0;
         for k in self.nets[gn].pads.clone() {
@@ -1329,7 +1497,7 @@ impl R {
                 Ok(mut path) => {
                     let c = *path.last().unwrap() as usize % self.n2;
                     path.push((lo * self.n2 + c) as u32);
-                    self.hole_stamp(&[c], 1);
+                    self.hole_stamp(&[c], 1, self.nets[gn].hk);
                     paths.push(path);
                 }
                 Err(_) => {
@@ -1358,10 +1526,11 @@ impl R {
             }
             self.nets[gn].zone.retain(|c| !seen.contains(c) || stay.contains(c));
             self.set_neck(Some(gn));
+            self.set_via(Some(gn), false);
         }
         let mut hs = hs;
         hs.extend(self.path_shapes(&paths, w));
-        self.stamp(&hs, 1, true);
+        self.stamp(&hs, 1, true, self.nets[gn].clr);
         self.nets[gn].hard = hs;
         println!("{}: {} fan-out vias, {} pads without a spot", self.nets[gn].name, paths.len(), missed);
         if is_plane && missed > 0 {
@@ -1400,13 +1569,14 @@ impl R {
         self.set_neck(Some(gn));
         let tree = self.path_shapes(&self.nets[gn].paths, w);
         let (_, tv) = self.segs(&self.nets[gn].paths, w);
-        self.hole_stamp(&tv, 1);
+        let tv = self.vholes(&tv);
+        self.hole_stamp(&tv, 1, self.nets[gn].hk);
         let hs = std::mem::take(&mut self.nets[gn].hard);
-        self.stamp(&hs, -1, true);
+        self.stamp(&hs, -1, true, self.nets[gn].clr);
         let mut hs = hs;
         let at = hs.len();
         hs.extend(tree);
-        self.stamp(&hs, 1, true);
+        self.stamp(&hs, 1, true, self.nets[gn].clr);
         self.nets[gn].hard = hs;
         self.gt = Some((at, tv));
     }
@@ -1414,12 +1584,12 @@ impl R {
     /// Take the ground tree's tracks out again (pads, fan-out vias and spoke paths stay). Returns its paths.
     fn gnd_lift(&mut self, gn: usize) -> Vec<Vec<u32>> {
         let Some((at, tv)) = self.gt.take() else { return vec![] };
-        self.hole_stamp(&tv, -1);
+        self.hole_stamp(&tv, -1, self.nets[gn].hk);
         let hs = std::mem::take(&mut self.nets[gn].hard);
-        self.stamp(&hs, -1, true);
+        self.stamp(&hs, -1, true, self.nets[gn].clr);
         let mut hs = hs;
         hs.truncate(at);
-        self.stamp(&hs, 1, true);
+        self.stamp(&hs, 1, true, self.nets[gn].clr);
         self.nets[gn].hard = hs;
         std::mem::take(&mut self.nets[gn].paths)
     }
@@ -1427,7 +1597,8 @@ impl R {
     fn gnd_finish(&mut self, gn: usize) {
         // stitching vias on a 6 mm grid, away from the opto field side and other ground vias
         let hs = std::mem::take(&mut self.nets[gn].hard);
-        self.stamp(&hs, -1, true);
+        self.stamp(&hs, -1, true, self.nets[gn].clr);
+        self.set_via(Some(gn), false); // stitching vias: single vias of the ground net's size
         let mut gv: Vec<(f64, f64)> = vec![];
         let none = HashSet::new();
         for p in self.nets[gn].fan.iter().chain(self.nets[gn].paths.iter()) {
@@ -1444,7 +1615,7 @@ impl R {
                 let (cx, cy) = self.xy(c);
                 if !inside && self.via_ok(c, false, true) && gv.iter().all(|&(a, b)| (a - cx).powi(2) + (b - cy).powi(2) > 1.2 * 1.2) {
                     self.stitch.push(c as u32);
-                    self.hole_stamp(&[c], 1);
+                    self.hole_stamp(&[c], 1, self.nets[gn].hk);
                     gv.push((cx, cy));
                 }
                 x += 6.0;
@@ -1454,9 +1625,9 @@ impl R {
         let mut hs = hs;
         for &c in &self.stitch {
             let (x, y) = self.xy(c as usize);
-            hs.push(Shape::Cap { ax: x, ay: y, bx: x, by: y, r: self.via_r, lm: self.allm });
+            hs.push(Shape::Cap { ax: x, ay: y, bx: x, by: y, r: self.nets[gn].via_r, lm: self.allm });
         }
-        self.stamp(&hs, 1, true);
+        self.stamp(&hs, 1, true, self.nets[gn].clr);
         self.nets[gn].hard = hs;
         println!("ground: {} stitching vias", self.stitch.len());
     }
@@ -1628,7 +1799,7 @@ impl R {
         let pads = self.nets[n].pads.clone();
         self.lift(n);
         let hs = std::mem::take(&mut self.nets[n].hard);
-        self.stamp(&hs, -1, true);
+        self.stamp(&hs, -1, true, self.nets[n].clr);
         // own vias outside the stretch keep their hole spacing
         let mut keepv = vec![];
         for (qi, q) in orig.iter().enumerate() {
@@ -1638,9 +1809,10 @@ impl R {
                 }
             }
         }
-        self.hole_stamp(&keepv, 1);
-        self.set_forced(&pads);
         self.set_neck(Some(n));
+        let keepv = self.vholes(&keepv);
+        self.hole_stamp(&keepv, 1, self.nets[n].hk);
+        self.set_forced(&pads);
         let bc = b as usize % n2;
         let tb = [((bc % nx) as i32, (bc / nx) as i32, (bc % nx) as i32, (bc / nx) as i32)];
         let mut tgt = HashMap::new();
@@ -1654,8 +1826,8 @@ impl R {
                 self.search(ri, field, &[a], &tgt, &tb, 4.0, false, false, true, self.p.max_exp).ok()
             }
         };
-        self.hole_stamp(&keepv, -1);
-        self.stamp(&hs, 1, true);
+        self.hole_stamp(&keepv, -1, self.nets[n].hk);
+        self.stamp(&hs, 1, true, self.nets[n].clr);
         self.nets[n].hard = hs;
         let Some(st) = found else {
             self.place(n);
@@ -1673,8 +1845,8 @@ impl R {
                     let (l, c) = (st[k] as usize / n2, st[k] as usize % n2);
                     let (x, y) = self.xy(c);
                     let via = k > 0 && st[k - 1] as usize / n2 != l;
-                    let (lm, r) = if via { (self.allm, self.radii[self.vr]) } else { (1u8 << l, self.radii[self.eri(ri, c)]) };
-                    let d = self.clr + r + self.margin;
+                    let (lm, r) = if via { (self.allm, self.nets[n].vfr) } else { (1u8 << l, self.radii[self.eri(ri, c)]) };
+                    let d = self.cmax + r + self.margin;
                     x0 = x0.min(x - d);
                     y0 = y0.min(y - d);
                     x1 = x1.max(x + d);
@@ -1967,7 +2139,7 @@ impl R {
                 let (qx, qy) = (ex + dx * self.p.guard, ey + dy * self.p.guard);
                 shapes.push(Shape::Cap { ax: ex, ay: ey, bx: qx, by: qy, r: self.nets[n].w / 2.0, lm: p.lm });
                 // a via spot at the end, unless another net's pad is there
-                let free = (0..self.nets.len()).all(|m| m == n || self.nets[m].hard.iter().all(|sh| sh.dist(qx, qy) >= vr + self.clr));
+                let free = (0..self.nets.len()).all(|m| m == n || self.nets[m].hard.iter().all(|sh| sh.dist(qx, qy) >= vr + self.cmax));
                 if free && qx > 1.0 && qy > 1.0 && qx < self.nx as f64 * self.g - 1.0 && qy < self.ny as f64 * self.g - 1.0 {
                     shapes.push(Shape::Cap { ax: qx, ay: qy, bx: qx, by: qy, r: vr, lm: self.allm });
                 }
@@ -1978,7 +2150,7 @@ impl R {
             }
         }
         for (n, shapes) in add {
-            self.stamp(&shapes, 1, true);
+            self.stamp(&shapes, 1, true, self.nets[n].clr);
             self.nets[n].hard.extend(shapes);
         }
         if !names.is_empty() {
@@ -1990,9 +2162,9 @@ impl R {
         let pads = self.nets[n].pads.clone();
         self.set_forced(&pads);
         self.set_neck(Some(n));
-        let (ri, field, n2, v) = (self.nets[n].ri, self.nets[n].field, self.n2, self.vr);
+        let (ri, field, n2, v) = (self.nets[n].ri, self.nets[n].field, self.n2, self.nets[n].vri);
         let hs = std::mem::take(&mut self.nets[n].hard);
-        self.stamp(&hs, -1, true);
+        self.stamp(&hs, -1, true, self.nets[n].clr);
         let mut ok = true;
         'all: for p in paths {
             for (k, &node) in p.iter().enumerate() {
@@ -2016,7 +2188,7 @@ impl R {
                 }
             }
         }
-        self.stamp(&hs, 1, true);
+        self.stamp(&hs, 1, true, self.nets[n].clr);
         self.nets[n].hard = hs;
         ok
     }
@@ -2208,16 +2380,16 @@ impl R {
                 let (l, c) = (p[k] as usize / n2, p[k] as usize % n2);
                 let (x, y) = self.xy(c);
                 let via = k > 0 && p[k - 1] as usize / n2 != l;
-                let (lm, r) = if via { (self.allm, self.radii[self.vr]) } else { (1u8 << l, self.radii[self.eri(ri, c)]) };
-                let d = self.clr + r + self.margin;
+                let (lm, r) = if via { (self.allm, self.nets[n].vfr) } else { (1u8 << l, self.radii[self.eri(ri, c)]) };
+                let d = self.cmax + r + self.margin;
                 x0 = x0.min(x - d);
                 y0 = y0.min(y - d);
                 x1 = x1.max(x + d);
                 y1 = y1.max(y + d);
                 probe.push((lm, x, y, d));
                 if via {
-                    let (pl, pr) = (1u8 << (p[k - 1] as usize / n2), self.radii[self.vr]);
-                    probe.push((self.allm | pl, x, y, self.clr + pr + self.margin));
+                    let (pl, pr) = (1u8 << (p[k - 1] as usize / n2), self.nets[n].vfr);
+                    probe.push((self.allm | pl, x, y, self.cmax + pr + self.margin));
                 }
             }
         }
@@ -2522,11 +2694,32 @@ impl R {
                 s.push(',');
             }
             first = false;
-            let _ = write!(s, "{{\"name\":{},\"width\":{},\"failed\":{},\"tracks\":[", esc(&self.nets[n].name), self.nets[n].w, self.nets[n].failed);
+            let _ = write!(s, "{{\"name\":{},\"width\":{},\"via_d\":{},\"via_drill\":{},\"group\":{},\"failed\":{},\"tracks\":[", esc(&self.nets[n].name), self.nets[n].w,
+                           2.0 * self.nets[n].via_r, self.nets[n].via_drill, self.nets[n].offs.len(), self.nets[n].failed);
             let mut tr = vec![];
             self.set_neck(Some(n));
             let (pieces, vias) = self.segs(&self.nets[n].paths, self.nets[n].w);
             let (mut pieces, mut vias) = (pieces, vias);
+            if self.nets[n].offs.len() > 1 {
+                // a wide track's layer change: the group of vias, each joined to the track's end on both layers
+                // by a short piece as wide as a via pad (all of it inside the disc the router kept clear)
+                vias = self.vholes(&vias);
+                let (n2, nxi, pw) = (self.n2, self.nx as i32, 2.0 * self.nets[n].via_r);
+                for p in &self.nets[n].paths {
+                    for k in 1..p.len() {
+                        let (la, lb, c) = (p[k - 1] as usize / n2, p[k] as usize / n2, p[k] as usize % n2);
+                        if la != lb {
+                            for &(i, j) in &self.nets[n].offs {
+                                let h = (c as i32 + j * nxi + i) as usize;
+                                if h != c {
+                                    pieces.push((la, pw, vec![c, h]));
+                                    pieces.push((lb, pw, vec![c, h]));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if !self.nets[n].fan.is_empty() {
                 // the fan-out stubs were laid with the net's neck zone when fan_neck is on (see `fanout`), so they
                 // must be written the same way: without it a wide supply class came out at full width between
@@ -2568,7 +2761,8 @@ impl R {
         let mut m = vec![0u8; self.n2];
         if let Some(gn) = gnd {
             let hs = std::mem::take(&mut self.nets[gn].hard);
-            self.stamp(&hs, -1, true);
+            self.stamp(&hs, -1, true, self.nets[gn].clr);
+            self.set_via(Some(gn), false);
             for c in 0..self.n2 {
                 if self.via_ok(c, false, true) {
                     m[c] |= 1;
@@ -2577,7 +2771,7 @@ impl R {
                     m[c] |= 2;
                 }
             }
-            self.stamp(&hs, 1, true);
+            self.stamp(&hs, 1, true, self.nets[gn].clr);
             self.nets[gn].hard = hs;
         }
         std::fs::write(maskf, m).expect("write mask");

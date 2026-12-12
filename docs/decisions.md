@@ -30,3 +30,43 @@ Choices made when the plugin was moved into its own repository (2026-12-12). Eac
   the holes held to the corners and two headers held to the top and left edges, plus a routed result from a
   Place and route run (76.7 x 72.0 mm). Re-routing that result from this repository was checked: 0 unconnected,
   0 routing faults.
+- **Vias in parallel for wide tracks (2026-12-12, owner: "we are auto routing - we must ensure that if a wide
+  track switches sides sufficient vias must be put in").** Count = track width x copper thickness / (pi x via
+  hole x plating), rounded up, at most 8. No separate "wide" threshold: the rule gives 1 for ordinary tracks.
+  Copper thickness is read from the stackup in the board file (the thickest copper layer, so the count is never
+  too low; KiCad's Python does not give the stackup, so the file text is read), plating from the board's hole
+  plating thickness. The grid router treats the group as one fat via: a disc that holds all the vias must be
+  clear on every layer, and each hole keeps its spacing, so the group fits by construction. The vias sit on a
+  regular polygon moved to the grid; each is joined to the track's end on both layers by a short piece as wide as
+  a via pad. The price of a layer change in the search grows with the number of vias.
+  - Stubs from pads to a plane or the ground pour, and stitching vias, stay single (many in parallel already).
+  - The finishing step leaves such a net's copper as the grid router laid it (no pull-tight, no rounding, not
+    pushed aside), and may join its open pieces on one layer only, because it makes single vias.
+  - Assumption: sharing of current between the vias is taken as even, and through-hole pins are not counted.
+  - Measured on the single test board with 18 bus nets at 1.0 mm (3 vias of 0.45/0.2 each): every group placed,
+    0 rule faults, but 3 of the 18 nets stay open on the placement that was perfect with single vias (60 and 150
+    rounds). The groups need more room in front of the chips. Not done: letting a wide net use one via inside
+    its narrow stretch beside its own pin.
+- **Clearance and via size per net class (2026-12-12, owner: "if kicad conveniently provides the data in their
+  class def we should include it").** Each net carries its class's clearance, via pad and hole. Between two nets
+  the larger clearance counts (KiCad's rule); the grid router keeps one occupancy map per (half width, clearance)
+  pair in use. Drilled-hole spacing is kept per pair of hole sizes. The via choice in the window was removed
+  (owner: "ensure its not there"); the command line and the window both read the board's project file.
+- **`Colocate` field (2026-12-12, owner: "generalise the bypass field with a colocate field pointing to another
+  component").** A footprint field `Colocate` = another part's reference. The placer adds one link, counted as a
+  two-pin net like the decoupling links: from the part's pad on a net the two share (a signal or wired supply
+  before a plane supply before ground) to the other part's least used pad on that net; first pad to first pad
+  if they share none. A named capacitor is left out of the automatic handing out, and the pin it takes counts as
+  used. No net tag for "spread these capacitors": that is already automatic for every supply net. It is a pull,
+  not a distance limit. An unknown reference stops the run with a message (owner asked for an error; KiCad itself does not check a free field).
+- **Checks of the three changes above (2026-12-12), single test board at 99.7 x 88.7 mm, four layers:**
+  - Standard board, no wide class: routes exactly as before (38 rounds, 5330 mm, 284 vias, 0 unconnected, 0
+    routing faults).
+  - Wide class of 0.5 mm with its own clearance (0.2 mm) and via (0.5/0.25) on 18 bus nets, supply class 0.6 mm:
+    perfect in 58 rounds; 16 layer changes with 2 vias each, none short (`test/via_groups.py`); smallest gap
+    from a wide net to other tracks 0.22 mm; KiCad's check with the class clearance finds nothing.
+  - Wide class of 1.0 mm (3 vias of 0.45/0.2): see above, 3 of 18 nets open on this placement.
+  - `Colocate` on five capacitors: 1.4 to 4.3 mm from the named chip's body after Place, against 8 to 56 mm
+    without the field. A wrong reference stops with a message.
+  - Not checked: the window inside KiCad after the via box was removed (the code compiles; the command line
+    path is what was run).

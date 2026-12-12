@@ -43,6 +43,11 @@ parts between sizes.
 - **Ground.** Ground is routed late. Each surface ground pad gets a via beside it to the pour, the negotiation is
   re-run around those vias, and thermal spokes are kept free.
 - **Planes.** A net with a plane on an inner layer gets a via per pad instead of tracks.
+- **Net class rules.** Each net has its class's width, clearance and via. Occupancy is kept per pair of half
+  width and clearance, and between two nets the larger clearance counts.
+- **Via groups.** A wide track changes layer through several vias in parallel (count from the track's copper
+  section against one via's plated wall). The search treats the group as one fat via: a disc that holds them all
+  must be clear on every layer.
 - **Pull-tight.** After the negotiation each track is shortened within its corridor.
 - **Warm start.** The router can start from kept tracks (`warm=`) and route only the nets that changed. The shrink
   loop uses this so that a perturbation re-routes only the nets near a fault.

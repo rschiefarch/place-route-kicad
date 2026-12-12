@@ -60,10 +60,6 @@ class Window:
     # 'keep' is Place and route without the placing: the parts start where they are, and the loop may still
     # shrink the board and move parts (the owner, 2026-12-11: as a tick box it was taken for the plain action)
     ACTIONS = [('place', 'Place'), ('route', 'Route (no part moves)'), ('both', 'Place and route'), ('keep', 'Route and shrink (parts as placed)')]
-    VIA_OWN = "the board's own"
-    # common via sizes, pad / hole in mm: JLCPCB's smallest on 4 layers, its smallest at no extra charge (as
-    # recalled, not checked), and two roomier ones
-    VIAS = ['0.45 / 0.2', '0.5 / 0.3', '0.6 / 0.3', '0.7 / 0.35', '0.8 / 0.4']
 
     def __init__(self, backend, auto=False, close_when_done=False):
         self.backend, self.auto, self.close_when_done = backend, auto, close_when_done
@@ -146,14 +142,7 @@ class Window:
         ttk.Label(rw, text='Smallest edge push').pack(side='left')
         c = ttk.Entry(rw, textvariable=self.v_push, width=5); c.pack(side='left', padx=4); self.only[c] = ('both', 'shrink')
         ttk.Label(rw, text='mm').pack(side='left')
-        # via size: empty = the board's own (its Default net class); else pad and hole in mm for every via the router makes
-        # A choice of common sizes (pad / hole, mm); another size can be typed in the same form.
-        self.v_via = tk.StringVar(value=self.VIA_OWN)
-        rw = ttk.Frame(o); rw.pack(anchor='w', pady=(6, 0))
-        ttk.Label(rw, text='Via').pack(side='left')
-        self.c_via = ttk.Combobox(rw, textvariable=self.v_via, values=[self.VIA_OWN] + self.VIAS, width=22); self.c_via.pack(side='left', padx=4)
-        self.only[self.c_via] = ('route', 'both')
-        ttk.Label(rw, text='pad / hole, mm').pack(side='left')
+        # no via size here: every net gets its net class's via, from the board (Board Setup > Net Classes)
         R = ('route', 'both')
         c = ttk.Checkbutton(o, text='Finishing step', variable=self.v_finish); c.pack(anchor='w', pady=(6, 0)); self.only[c] = R
         rw = ttk.Frame(o); rw.pack(anchor='w', pady=(2, 0))
@@ -216,10 +205,6 @@ class Window:
                 elif m[0] == 'line': self.line(m[1])
                 elif m[0] == 'ready':
                     self.rules.set(m[1]); self.buttons('normal')
-                    if self.meta:               # the board's own via size, named in the choice
-                        r = self.meta['rules']; own = f"{self.VIA_OWN} ({r['via_d']:g} / {r['via_drill']:g})"
-                        if self.v_via.get() == self.VIA_OWN: self.v_via.set(own)
-                        self.c_via.config(values=[own] + self.VIAS)
                     if self.suggest and not self.v_w.get(): self.v_w.set(self.suggest[0]); self.v_h.set(self.suggest[1])
                     self.bar.stop(); self.bar.config(mode='determinate'); self.bar['value'] = 0
                     self.run.stats['phase'] = 'READY'; self.info_text = 'Choose an action and press Start'; self.t_end = time.time()
@@ -284,7 +269,7 @@ class Window:
         self.c_action.config(state='readonly' if idle else 'disabled')
         for w, need in self.only.items():
             on = idle and m in need and ('shrink' not in need or shrinking)
-            if w is not self.c_via and m == 'both' and self.keep() and need == ('place', 'both'): on = False   # the size fields: no placing
+            if m == 'both' and self.keep() and need == ('place', 'both'): on = False   # the size fields: no placing
             w.config(state=('readonly' if 'readonly' in need else 'normal') if on else 'disabled')
         self.hint.set({'place': 'Places the parts; no tracks.', 'route': 'Routes the placement as it stands; no part moves.',
                        'both': 'No placing: routes the parts where they are, then shrinks as set.' if self.keep() else 'Places the parts, then routes, shrinking as set.'}[m] if idle else 'Stop keeps what is already in the board.')
@@ -294,15 +279,6 @@ class Window:
         if self.busy():
             if time.time() - getattr(self, 't_go', 0) > 1.0: self.on_cancel()
         else: self.t_go = time.time(); self.start()
-
-    def via_choice(self):
-        """The via field -> (pad, hole) in mm, or None for the board's own. Accepts '0.6 / 0.3', '0.6/0.3', '0.6 0.3', or the pad alone."""
-        t = self.v_via.get().strip().lower().replace('mm', '')
-        if not t or t.startswith('the board'): return None
-        v = [float(x) for x in t.replace('/', ' ').replace(',', ' ').split()]
-        if len(v) == 1: v.append(round(v[0] / 2, 2))
-        if len(v) != 2 or not (0 < v[1] < v[0]): raise ValueError
-        return v[0], v[1]
 
     def work(self, mode, o):
         """One press of Place, Route, or Place and route. The board is read again from KiCad first, so
@@ -314,7 +290,7 @@ class Window:
         self.q.put(('say', 'read', 'Reading the board from KiCad', None))
         self.snapshot = self.backend.snapshot(self.run.wd)
         say, self.run.say = self.run.say, (lambda *a, **k: None)      # the board's summary is in the log already
-        try: self.meta = self.run.export(self.snapshot, getattr(self, 'via_opt', None))
+        try: self.meta = self.run.export(self.snapshot, None)
         finally: self.run.say = say
         if self.meta['counts']['tracks'] and not o['replace']:
             raise pipeline.StepFailed('the board already has tracks; tick "Remove existing tracks and vias" to go on')
@@ -344,8 +320,8 @@ class Window:
         if m['ground'] and not m['ground_special']: gnd += ' (no zone: routed like any net)'
         txt = (f"Read from the board: {m['layers']} copper layers, {m['counts']['nets']} nets, {m['counts']['pads']} pads, "
                f"{m['counts']['tracks']} tracks and vias already there.  "
-               f"Rules: clearance {r['clearance']} mm, tracks {', '.join(str(w) for w in m['widths'])} mm, "
-               f"via {r['via_d']}/{r['via_drill']} mm, edge {r['edge']} mm.  Planes: {planes}.  Ground net: {gnd}.")
+               f"Rules: clearance {', '.join(f'{c:g}' for c in r['clearances'])} mm, tracks {', '.join(str(w) for w in m['widths'])} mm, "
+               f"via {', '.join(f'{d:g}/{h:g}' for d, h in r['vias'])} mm, copper {r['cu'] * 1000:g} um, edge {r['edge']} mm.  Planes: {planes}.  Ground net: {gnd}.")
         for w in m['warnings']: txt += f'\nNote: {w}'
         self.suggest = None
         try:                                         # a relaxed size for Place to start on, shown for the user to change
@@ -369,12 +345,9 @@ class Window:
         except ValueError:
             self.info_text = 'The settings must be numbers.'; return
         os.environ['ROUTERALG_LOCK_SLIDE'] = '1' if self.v_slide.get() else '0'      # read by parts_export.py
-        try: via = self.via_choice()
-        except ValueError:
-            self.info_text = 'The via must be pad / hole in mm, for example 0.6 / 0.3, the hole smaller than the pad.'; return
         opts = dict(finish=self.v_finish.get(), arcs=arcs, rounds=rounds, stitch=self.v_stitch.get(), early=self.v_early.get(),
                     shrink=self.v_shrink.get(), step=min(0.995, max(0.8, step)), auto_step=auto, slide_min=push,
-                    lane_auto=self.v_lane.get(), via=via,
+                    lane_auto=self.v_lane.get(), via=None,
                     replace=self.v_replace.get(), keep=self.keep())      # read here: the working thread must not touch the window
         try: opts['size'] = (round(float(self.v_w.get()), 1), round(float(self.v_h.get()), 1)) if self.v_w.get() and self.v_h.get() else None
         except ValueError:
@@ -382,7 +355,6 @@ class Window:
         try: opts['place_rounds'] = max(5, int(float(self.v_prounds.get() or 50)))
         except ValueError:
             self.info_text = 'The settings must be numbers.'; return
-        self.via_opt = dict(via_d=via[0], via_drill=via[1]) if via else None
         try: opts['tries'] = max(1, int(float(self.v_tries.get() or 1)))
         except ValueError:
             self.info_text = 'The settings must be numbers.'; return

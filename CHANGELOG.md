@@ -5,6 +5,13 @@
 - Wide net classes: supply stubs beside fine-pitch pins are written at the narrow width they were routed at (a
   0.6 mm supply class gave 93 clearance faults on the test board before), and stubs get their full width back
   wherever it fits.
+- Vias in parallel: where a wide track changes layer the router places as many vias as the track's copper
+  section needs (copper thickness from the board's stackup), with room kept for the whole group.
+- Clearance, via size and via hole per net class (were the Default class's for every net). The via setting in
+  the plugin's window is gone: the net classes say it.
+- `Colocate` footprint field: a part is placed beside the part it names (a bypass capacitor beside one
+  particular chip, a crystal beside its chip).
+- `test/via_groups.py`: counts the vias at every layer change of a routed board against the rule.
 - Test bench (`test/`): three test boards, `run.sh`, `run_all.sh` and a report of times, cycles and results.
 - `plugin/place_board.py`: the Place action from the command line.
 - README: techniques, the idea behind the design, track widths, digital-logic scope.

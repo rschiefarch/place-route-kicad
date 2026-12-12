@@ -77,7 +77,8 @@ Place puts every free part on the board in one pass of simulated annealing, then
   - **side**: a connection that leaves a fine-pitch pin row towards the inside of its chip costs the distance its
     other end lies behind the row. Parts end up on the side of the chip their pins face;
   - **decoupling**: each capacitor between a supply and ground is tied to one supply pin of a chip and pulled next
-    to it. Chips with the most pads are served first, one capacitor per supply pin;
+    to it. Chips with the most pads are served first, one capacitor per supply pin. A part with a `Colocate`
+    field is tied to the part it names instead;
   - **rule breaks**: overlapping courtyards, parts off the board, parts in a clear lane, big parts in a held part's
     strip.
 - **Clear lanes.** In front of each fine-pitch pin row (pitch up to 1 mm, 6 pins or more) a lane is kept free of
@@ -159,7 +160,7 @@ own size does not route at the start, the loop first grows it a step at a time (
 - [The window](#the-window)
 - [Actions](#actions)
 - [Holding parts in place](#holding-parts-in-place)
-- [Rules taken from your board](#rules-taken-from-your-board) (including [track widths](#track-widths-wider-tracks-for-some-nets))
+- [Rules taken from your board](#rules-taken-from-your-board) (including [track widths](#track-widths-wider-tracks-for-some-nets) and [vias in parallel](#wide-tracks-that-change-layer-vias-in-parallel))
 - [Shrinking](#shrinking)
 - [Reading the result](#reading-the-result)
 - [Command line](#command-line)
@@ -238,7 +239,6 @@ are greyed out, and all settings are greyed out while a run is going.
 | **Clear lanes get shallower when the parts stop fitting** | on | Place leaves a clear lane in front of fine-pitch pin rows, for the tracks that leave them. When the board shrinks and the parts no longer fit, these lanes get shallower step by step, down to a floor taken from your via and clearance rules. |
 | **Locked connectors may slide along their edge** | off | Every locked footprint that has connections may slide along its nearest edge, as if it had `Place` = `edge`. Locked footprints with no connections, such as mounting holes, stay with their corner. See [Holding parts in place](#holding-parts-in-place). |
 | **Smallest edge push** | 1.0 mm | When shrinking by scaling stops, the loop pushes one edge at a time inwards. A push smaller than this is not worth a route, and that edge is finished. |
-| **Via** | the board's own | Via pad and hole for every via the router makes: the Default net class's own size, a common size from the list, or your own typed as `pad / hole` in mm (for example `0.6 / 0.3`). |
 | **Finishing step** | on | Runs the gridless finishing step after the grid router. Leave it on, except to see the grid router's result alone. |
 | **Round corners up to** | 1.0 mm | The finishing step rounds track corners into arcs up to this radius. `0` keeps sharp 45° corners. |
 | **Most routing rounds** | 60 | The most negotiation rounds the grid router may take on one route. The router usually stops earlier: after 10 rounds with no gain, or when the conflicts are clearly not falling fast enough. |
@@ -353,6 +353,22 @@ holes, fiducials) still stay with their corner. This is a quick way to say "thes
 edge, but I don't mind where along it", without editing fields. The window's log lists every held part and what it
 does, for example "J22 (slides along the top edge)".
 
+### A `Colocate` field: put a part beside another
+
+Give a footprint a field named `Colocate` whose value is another part's reference (for example `U3`), the same
+way as the `Place` field above. Place then pulls that part next to the one it names: its pad on a net the two
+share is tied to the other part's pad on that net.
+
+The main use is a **bypass capacitor for one particular chip**. Without the field, Place already hands every
+supply-to-ground capacitor to a supply pin of some chip, one capacitor per pin, so they spread over the chips by
+themselves. With `Colocate` = `U3` on a capacitor, that one goes to a supply pin of U3, and the rest are handed
+out round it. The field works for any part, for example a crystal or a termination resistor beside its chip.
+
+It is a pull, not a fixed distance: the part ends as close as the other parts and the clear lanes allow.
+
+KiCad does not check the field: it is free text there. The plugin does: a `Colocate` that names a part the
+board does not have stops Place with a message that names the footprint.
+
 ### Big parts keep out of a held part's strip
 
 A held part (locked, corner or edge) that lies along an edge claims a strip of the board:
@@ -379,9 +395,10 @@ The plugin reads everything from the board and its project file. There is nothin
 |---|---|
 | Board outline (Edge.Cuts) | The routing area. It must be closed. Lines, arcs and rectangles can be shrunk. |
 | Copper layer count | All copper layers are used for routing, except inner layers that are planes (below). |
-| Net classes | The track width of each net. |
-| Default net class | Clearance and via size for all nets (see Limits). |
-| Board design rules | Edge clearance, hole clearance, smallest track width. |
+| Net classes | Track width, clearance, via size and via hole of each net. A value a class leaves empty comes from the Default class. |
+| Board design rules | Edge clearance, hole clearance, smallest clearance, smallest track width. |
+| Physical stackup | Copper thickness, for the number of vias a wide track needs (below). 0.035 mm if the board has no stackup. |
+| Footprint fields | `Place` holds a part to a corner or an edge; `Colocate` puts a part beside another (see [Holding parts in place](#holding-parts-in-place)). |
 | Zones | A zone on an inner layer that covers most of the board makes its net a plane on that layer: its pads get a via to the plane instead of tracks. Zones on outer layers are refilled after routing. |
 | Ground net | A net called `GND`, or a ground-like net with a zone. Each surface pad gets a via beside it to the ground pour, and stitching vias are added. This happens only if the board has a ground zone; otherwise ground is routed like any other net. |
 | Rule areas | Kept clear, and moved with their part (above). |
@@ -402,9 +419,41 @@ A wide track narrows only where its full width cannot fit: beside fine-pitch pin
 get clear of them. Everywhere else it keeps its class's width, including the short stubs from supply pads to their
 vias. The narrow width is the board's minimum track width (**Board Setup > Design Rules > Constraints**).
 
-Not yet per class: clearance and via size (the Default class's are used for every net), and a wide track that
-changes layer still goes through one via. For a high-current net, check its vias yourself and add vias in
-parallel where needed.
+### Clearance and via size per net class
+
+Each net also gets its class's **clearance**, **via size** and **via hole**. Between two nets the larger clearance
+counts, as in KiCad's own rule check. There is no via setting in the plugin's window: set the via in the net
+class (**Board Setup > Design Rules > Net Classes**), and the board's smallest clearance under **Constraints**.
+
+### Wide tracks that change layer: vias in parallel
+
+One via carries far less than a wide track: its copper is only the thin plated wall of the hole. So where a wide
+track changes layer, the router places a **group of vias** side by side, enough to match the track:
+
+    vias needed = track width x copper thickness / (pi x via hole x plating thickness), rounded up, 8 at most
+
+| Track | Via 0.45 / 0.2 | Via 0.6 / 0.3 | Via 0.8 / 0.4 |
+|---|---|---|---|
+| up to 0.35 mm | 1 | 1 | 1 |
+| 0.6 mm | 2 | 2 | 1 |
+| 1.0 mm | 3 | 2 | 2 |
+| 2.0 mm | 6 | 4 | 3 |
+
+(35 um copper, 20 um plating.) There is no width setting for this: the rule gives one via for ordinary tracks and
+more only when the width calls for it.
+
+- **Copper thickness** comes from the board's stackup (**Board Setup > Physical Stackup**); the thickest copper
+  layer counts. **Plating** is KiCad's hole plating thickness for the board (0.02 mm unless changed).
+- The router keeps a clear disc for the whole group while it routes, so the vias always fit: a layer change of a
+  wide track is only made where all its vias have room, with hole spacing kept. Each via is joined to the track
+  on both layers.
+- A bigger via for the class means fewer vias; give a power class its own via size if you want smaller groups.
+- A group takes room. On a tight board, wide nets may stay open where single vias would have fitted; the loop
+  then moves parts or keeps the larger size, as for any other fault.
+- A through-hole pin also carries current between layers, and the router uses one where the net has one. It does
+  not count on pins, because they are not where the track needs to change layer.
+- The stubs from supply pads to a plane or the ground pour keep one via each: many of them work in parallel.
+- `test/via_groups.py routed.kicad_pcb` counts the vias at every layer change against this rule.
 
 ## Shrinking
 
@@ -475,8 +524,8 @@ Run any of them with no arguments to see its options.
 - **Digital boards.** Nothing special is done for analog signals (see "Made for digital logic" above).
 - **Whole board only.** The plugin routes every net. Existing tracks are removed first; partial routing is not
   supported.
-- **One clearance and one via size** for all nets: the Default net class's. The window shows a note when another
-  class asks for more.
+- **Wide nets are not kept to one layer.** A high-current net may still change layer (through its group of vias);
+  nothing yet prefers an outer layer or the shortest path for it.
 - **One side.** Parts are placed on the front only. A part on the back is treated as if it were on the front.
 - **Quarter turns only.** A part at another angle is turned to the nearest quarter turn.
 - Blind and buried vias, cut-outs inside the outline and differential pairs are not handled.

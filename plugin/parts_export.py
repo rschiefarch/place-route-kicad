@@ -38,6 +38,7 @@ bb = ol.Outline(0).BBox()
 OX, OY, W, H = MM(bb.GetX()), MM(bb.GetY()), MM(bb.GetWidth()), MM(bb.GetHeight())
 warn = []
 parts, place, seen, pinned = [], [], set(), []
+nears = []                                   # (part, the part its Colocate field names)
 # Rule areas that belong to a part (rule_areas.py: a fiducial's clear area, a keep-out round a module).
 # apply_placement.py moves such an area with its part, so here the part's courtyard is widened to cover it
 # and the placer keeps other parts out of it.
@@ -81,6 +82,8 @@ for fp in b.GetFootprints():
     label = ''
     for fld in fp.GetFields():
         if fld.GetName().strip().lower() == 'place': label = fld.GetText().strip().lower()
+        # Colocate = U3: this part is placed beside that part (see place.rs, "near"), e.g. a bypass capacitor by its chip
+        if fld.GetName().strip().lower() == 'colocate' and fld.GetText().strip(): part['near'] = fld.GetText().strip(); nears.append((ref, part['near']))
     if label.startswith('corner'):
         v = 'b' if 'bottom' in label else 't' if 'top' in label else ('b' if my > H / 2 else 't')
         h_ = 'r' if 'right' in label else 'l' if 'left' in label else ('r' if mx > W / 2 else 'l')
@@ -108,6 +111,10 @@ plane_nets = sorted({z.GetNetname() for z in b.Zones() if not z.GetIsRuleArea() 
 if own_areas: warn.append(f"{sum(len(v) for v in own_areas.values())} rule area(s) travel with their parts ({', '.join(sorted(own_areas))})")
 if loose: warn.append(f'{loose} rule area(s) with no part in them stay where they are when the board shrinks, and parts are not kept out of them')
 edge = max(0.5, MM(b.GetDesignSettings().m_CopperEdgeClearance))
+refs = {p['ref']: p for p in parts}
+for r, chip in nears:
+    # a wrong reference stops the run: going on would place the part somewhere else without a word
+    if chip not in refs or chip == r: sys.exit(f'{r} has the field Colocate = {chip}, but the board has no other part called {chip}. Correct or clear the field.')
 json.dump(dict(parts=parts, field=[], w=round(W, 4), h=round(H, 4)), open(partsf, 'w'))
 json.dump(dict(w=round(W, 4), h=round(H, 4), parts=place), open(placef, 'w'))
 # Placer rules. crowding_weight 3 (the placer's own default of 30 pushes connected parts far apart on a roomy
@@ -117,5 +124,6 @@ json.dump(dict(edge_units=[], groups=[], not_under_body=[], iso_margin=1.0, edge
                crowding_weight=3.0, decouple=True, side=1.0, crossing_weight=3.0, crossing_short=10.0, bring_home=True,
                escape=ESCAPE, plane_nets=plane_nets),
           open(rulesf, 'w'), indent=1)
+if any('near' in p for p in parts): print('placed beside the part they name: ' + ', '.join(f"{p['ref']} by {p['near']}" for p in parts if 'near' in p))
 print(f'{len(parts)} parts on {W:.1f} x {H:.1f} mm' + (f'; not moved: {", ".join(pinned)}' if pinned else ''))
 for w_ in warn[:8]: print('note:', w_)

@@ -51,6 +51,14 @@ pub struct Net {
     via_items: Vec<u32>,
     pub in_result: bool,
     pub open: bool,
+    /// this net's via: pad radius and hole (its net class's, from the grid router's result)
+    pub via_r: f64,
+    pub via_drill: f64,
+    /// this net's clearance (its net class's); between two nets the larger one counts
+    pub clr: f64,
+    /// a wide track whose layer changes are groups of vias: its copper stays exactly as the grid router
+    /// laid it (the finisher makes single vias only)
+    pub fixed: bool,
 }
 
 struct Pad {
@@ -87,10 +95,11 @@ pub struct F {
     outline: Poly,
     keep: Vec<(Poly, u8)>,
     iso: (f64, f64, f64, f64),
-    clr: f64,
+    clr: f64,  // the Default class's clearance: for copper of no net
+    cmax: f64, // the largest clearance of any net
     edge: f64,
-    via_r: f64,
-    hole_sp: f64,
+    via_r: f64,   // the largest via pad radius on the board
+    hole_gap: f64, // between the walls of two drilled holes
     neck: f64,
     pub rl: Vec<usize>, // layers tracks may use
     allm: u8,
@@ -217,7 +226,13 @@ impl F {
         let mut nets: Vec<Net> = vec![];
         let mut idx = std::collections::HashMap::new();
         let mut maxw: f64 = 0.0;
+        let (mut maxvr, mut cmax) = (via_r, clr);
         for nj in prob.get("nets").a() {
+            let nvr = match nj.get("via_d") { J::Num(v) if *v > 0.0 => *v / 2.0, _ => via_r };
+            let nvd = match nj.get("via_drill") { J::Num(v) if *v > 0.0 => *v, _ => via_drill };
+            let nclr = match nj.get("clr") { J::Num(v) if *v > 0.0 => *v, _ => clr };
+            maxvr = maxvr.max(nvr);
+            cmax = cmax.max(nclr);
             let name = nj.get("name").s().to_string();
             let pl = nj.get("plane").f();
             if pl >= 0.0 {
@@ -241,6 +256,10 @@ impl F {
                 via_items: vec![],
                 in_result: false,
                 open: false,
+                via_r: nvr,
+                via_drill: nvd,
+                clr: nclr,
+                fixed: false,
             });
         }
         let rl: Vec<usize> = (0..nl).filter(|&l| !planes[l]).collect();
@@ -256,14 +275,15 @@ impl F {
             bnx,
             bny,
             bs,
-            infl: (clr + via_r.max(maxw / 2.0) + 0.05).max(GUARD + 0.1),
+            infl: (cmax + maxvr.max(maxw / 2.0) + 0.05).max(GUARD + 0.1),
             outline,
             keep: prob.get("keepouts").a().iter().map(|k| (poly_of(k.get("poly")), lmask(k.get("layers")))).collect(),
             iso: (iv[0], iv[1], iv[2], iv[3]),
             clr,
+            cmax,
             edge: ru.get("edge").f(),
-            via_r,
-            hole_sp: via_drill + 0.25 + 0.02,
+            via_r: maxvr,
+            hole_gap: 0.25 + 0.02,
             neck: match ru.get("neck") {
                 J::Num(v) => *v,
                 _ => 0.0,
@@ -310,6 +330,7 @@ impl F {
         for nj in res.get("nets").a() {
             let Some(&n) = idx.get(nj.get("name").s()) else { continue };
             f.nets[n].in_result = true;
+            if let J::Num(v) = nj.get("group") { f.nets[n].fixed = *v > 1.0; }
             for tj in nj.get("tracks").a() {
                 let pts: Vec<(f64, f64)> = tj.get("pts").a().iter().map(|p| (p.a()[0].f(), p.a()[1].f())).collect();
                 let w = match tj.get("w") {
@@ -326,11 +347,12 @@ impl F {
         if let Some(&gn) = idx.get("GND") {
             for vj in res.get("stitch").a() {
                 let (x, y) = (vj.a()[0].f(), vj.a()[1].f());
-                f.add_item(Shape::Cap { ax: x, ay: y, bx: x, by: y, r: via_r, lm: allm }, gn as i32, 2, 0, 0.0);
+                let r = f.nets[gn].via_r;
+                f.add_item(Shape::Cap { ax: x, ay: y, bx: x, by: y, r, lm: allm }, gn as i32, 2, 0, 0.0);
             }
         }
         for n in 0..f.nets.len() {
-            if f.nets[n].rip {
+            if f.nets[n].rip && !f.nets[n].fixed {
                 f.normalise(n);
             }
             for t in f.nets[n].tracks.iter_mut() {
@@ -394,7 +416,7 @@ impl F {
     }
 
     fn add_via(&mut self, n: usize, p: (f64, f64)) {
-        let id = self.add_item(Shape::Cap { ax: p.0, ay: p.1, bx: p.0, by: p.1, r: self.via_r, lm: self.allm }, n as i32, 2, 0, 0.0);
+        let id = self.add_item(Shape::Cap { ax: p.0, ay: p.1, bx: p.0, by: p.1, r: self.nets[n].via_r, lm: self.allm }, n as i32, 2, 0, 0.0);
         self.nets[n].vias.push(p);
         self.nets[n].changed = true;
         self.nets[n].via_items.push(id);
@@ -457,8 +479,9 @@ impl F {
             if x < it.bb.0 || x > it.bb.2 || y < it.bb.1 || y > it.bb.3 {
                 continue;
             }
-            if it.sh.dist(x, y) < r + self.clr + it.extra {
-                let can = (it.kind == 1 || it.kind == 2) && it.net >= 0 && self.nets[it.net as usize].rip && !self.nets[it.net as usize].frozen && !self.nets[it.net as usize].bar;
+            let c = self.nets[net].clr.max(if it.net >= 0 { self.nets[it.net as usize].clr } else { self.clr });
+            if it.sh.dist(x, y) < r + c + it.extra {
+                let can = (it.kind == 1 || it.kind == 2) && it.net >= 0 && self.nets[it.net as usize].rip && !self.nets[it.net as usize].fixed && !self.nets[it.net as usize].frozen && !self.nets[it.net as usize].bar;
                 match (&mut soft, can) {
                     (Some(v), true) => v.push(id),
                     _ => return false,
@@ -472,7 +495,7 @@ impl F {
     /// no via on a surface-mount pad.
     fn via_probe(&self, x: f64, y: f64, net: usize, mut soft: Option<&mut Vec<u32>>) -> bool {
         for &l in &self.rl {
-            if !self.probe(x, y, self.via_r + EPS, l, net, soft.as_deref_mut()) {
+            if !self.probe(x, y, self.nets[net].via_r + EPS, l, net, soft.as_deref_mut()) {
                 return false;
             }
         }
@@ -487,8 +510,9 @@ impl F {
                     let d = d2((x, y), (ax, ay));
                     // a via of this net already at this very spot is simply used
                     let mine = d <= 1e-6 && it.net == net as i32 && self.nets[net].vias.iter().any(|&v| d2(v, (x, y)) < 1e-6);
-                    if d < self.hole_sp && !mine {
-                        let can = it.net >= 0 && it.net != net as i32 && self.nets[it.net as usize].rip && !self.nets[it.net as usize].frozen && !self.nets[it.net as usize].bar;
+                    let other = if it.net >= 0 { self.nets[it.net as usize].via_drill } else { self.nets[net].via_drill };
+                    if d < (self.nets[net].via_drill + other) / 2.0 + self.hole_gap && !mine {
+                        let can = it.net >= 0 && it.net != net as i32 && self.nets[it.net as usize].rip && !self.nets[it.net as usize].fixed && !self.nets[it.net as usize].frozen && !self.nets[it.net as usize].bar;
                         match (&mut soft, can) {
                             (Some(v), true) => v.push(id),
                             _ => return false,
@@ -499,7 +523,7 @@ impl F {
         }
         for &p in &self.nets[net].pads {
             let pd = &self.pads[p];
-            if !pd.tht && pd.poly.dist(x, y) < self.via_r {
+            if !pd.tht && pd.poly.dist(x, y) < self.nets[net].via_r {
                 return false;
             }
         }
@@ -741,7 +765,7 @@ impl F {
 
     pub fn pull_all(&mut self) {
         for n in 0..self.nets.len() {
-            if self.nets[n].rip {
+            if self.nets[n].rip && !self.nets[n].fixed {
                 self.pull_net(n);
             }
         }
@@ -753,7 +777,7 @@ impl F {
     pub fn round_all(&mut self, rmax: f64) -> (usize, usize) {
         let (mut corners, mut done) = (0, 0);
         for n in 0..self.nets.len() {
-            if !self.nets[n].rip {
+            if !self.nets[n].rip || self.nets[n].fixed {
                 continue;
             }
             for t in 0..self.nets[n].tracks.len() {
@@ -1015,7 +1039,8 @@ impl F {
                 let step = if di != 0 && dj != 0 { h * std::f64::consts::SQRT_2 } else { h };
                 relax(self, &mut heap, d, step * if s == 3 { 1.0 + self.soft_price } else { 1.0 });
             }
-            if rl.len() > 1 {
+            // a net whose layer changes are groups of vias is joined on one layer only: no new via here
+            if rl.len() > 1 && !self.nets[n].fixed {
                 let vs = self.vstate(j * nx + i, n, &mut scr);
                 if vs == 1 || (vs == 3 && soft) {
                     for lj in 0..rl.len() {
@@ -1147,7 +1172,7 @@ impl F {
                 vias.push((a.0, a.1));
             }
         }
-        let vr = self.via_r;
+        let vr = self.nets[v].via_r;
         let mut i = 0;
         while i < self.nets[v].vias.len() {
             let p = self.nets[v].vias[i];
@@ -1250,7 +1275,7 @@ impl F {
             victims.dedup();
             let wn = self.nets[n].w;
             for &v in &victims {
-                let d = self.clr + wn / 2.0 + self.nets[v].w / 2.0 + 0.15;
+                let d = self.nets[n].clr.max(self.nets[v].clr) + wn / 2.0 + self.nets[v].w / 2.0 + 0.15;
                 self.cut_near(v, &path, d, None);
             }
             self.lay(n, &path);
@@ -1378,7 +1403,7 @@ impl F {
                     victims.dedup();
                     let end = *path.last().unwrap();
                     for &v in &victims {
-                        let d = self.clr + self.nets[n].w / 2.0 + self.nets[v].w / 2.0 + 0.15;
+                        let d = self.nets[n].clr.max(self.nets[v].clr) + self.nets[n].w / 2.0 + self.nets[v].w / 2.0 + 0.15;
                         self.cut_near(v, &path, d, Some((end.0, end.1)));
                     }
                     self.lay_fan(n, &path);
@@ -1444,11 +1469,11 @@ impl F {
             // vias are only ever added at the end of the list or removed; any change: take them all
             if net.vias.len() != self.loaded_vias[k] || net.changed {
                 for v in &net.vias {
-                    caps.push((v.0, v.1, v.0, v.1, self.via_r));
+                    caps.push((v.0, v.1, v.0, v.1, net.via_r));
                 }
             }
             for (ax, ay, bx, by, r) in caps {
-                let q = r + self.clr + self.via_r + 0.01;
+                let q = r + self.cmax + self.via_r + 0.01;
                 let (i0, i1) = ((((ax.min(bx) - q) / g).floor().max(0.0)) as usize, (((ax.max(bx) + q) / g).ceil() as usize).min(mnx - 1));
                 let (j0, j1) = ((((ay.min(by) - q) / g).floor().max(0.0)) as usize, (((ay.max(by) + q) / g).ceil() as usize).min(mny - 1));
                 for j in j0..=j1 {

@@ -172,6 +172,8 @@ fn main() {
         J::Obj(vec![
             ("name".into(), J::Str(net.name.clone())),
             ("width".into(), J::Num(net.w)),
+            ("via_d".into(), J::Num(2.0 * net.via_r)),
+            ("via_drill".into(), J::Num(net.via_drill)),
             ("failed".into(), J::Bool(open)),
             ("tracks".into(), J::Arr(tracks)),
             ("vias".into(), J::Arr(vias)),

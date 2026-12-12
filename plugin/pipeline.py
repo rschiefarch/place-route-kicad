@@ -328,12 +328,13 @@ def items(result_file, meta, stitch=True, drop=()):
                 if abs(a[0] - b[0]) < 1e-7 and abs(a[1] - b[1]) < 1e-7: continue
                 out.append(dict(kind='arc' if mid else 'track', net=net, layer=tr['layer'], a=P(a), b=P(b),
                                 mid=P(mid) if mid else None, w=tr.get('w', n['width'])))
-        for v in n['vias']:
-            out.append(dict(kind='via', net=net, a=P(v), d=via_d, drill=drill))
+        for v in n['vias']:      # each net's own via (its net class's size)
+            out.append(dict(kind='via', net=net, a=P(v), d=n.get('via_d', via_d), drill=n.get('via_drill', drill)))
     # stitching vias join the ground zones; without zones on two layers they would join nothing
     if stitch and meta.get('ground_special') and len(meta.get('ground_zone_layers', [])) >= 2:
+        gnd = next((n for n in res['nets'] if n['name'] == 'GND'), {})
         for v in res.get('stitch', []):
-            out.append(dict(kind='via', net=meta['ground'], a=P(v), d=via_d, drill=drill, stitch=True))
+            out.append(dict(kind='via', net=meta['ground'], a=P(v), d=gnd.get('via_d', via_d), drill=gnd.get('via_drill', drill), stitch=True))
     if drop:
         gone = {(round(x, 4), round(y, 4)) for x, y in drop}
         out = [it for it in out if not (it['kind'] == 'via' and it['net'] == meta.get('ground') and (round(it['a'][0], 4), round(it['a'][1], 4)) in gone)]

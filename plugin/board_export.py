@@ -67,14 +67,21 @@ if opt['via_d']:
     if VIA_DRILL >= VIA_D: raise SystemExit(f'via hole {VIA_DRILL} mm is not smaller than the via pad {VIA_D} mm')
     if MM(ds.m_ViasMinSize) > VIA_D + 1e-9: warn.append(f"the chosen via pad {VIA_D} mm is below the board's smallest allowed via ({MM(ds.m_ViasMinSize):g} mm): KiCad's check will report every via")
     if MM(ds.m_MinThroughDrill) > VIA_DRILL + 1e-9: warn.append(f"the chosen via hole {VIA_DRILL} mm is below the board's smallest allowed hole ({MM(ds.m_MinThroughDrill):g} mm): KiCad's check will report every via")
-if opt['via_d']: warn.append(f'via size chosen in the plugin: {VIA_D}/{VIA_DRILL} mm for every via (the net classes\' via sizes are not used)')
+if opt['via_d']: warn.append(f'via size given on the command line: {VIA_D}/{VIA_DRILL} mm for every via (the net classes\' via sizes are not used)')
+def class_via(cname):
+    """A net class's via (pad, hole): its own, else the Default class's; the command line's choice goes before both."""
+    if opt['via_d']: return VIA_D, VIA_DRILL
+    d, h = cval(cname, 'via_diameter', VIA_D), cval(cname, 'via_drill', VIA_DRILL)
+    if h >= d: raise SystemExit(f'net class {cname}: via hole {h} mm is not smaller than the via pad {d} mm')
+    return d, h
+# Copper thickness from the board's stackup (Board Setup > Physical Stackup), plating from the board's
+# settings: they set how many vias a wide track needs where it changes layer. The thickest copper layer
+# counts, so the number is never too low. No stackup in the file: KiCad's own 0.035 mm.
+cu_all = [float(x) for x in re.findall(r'\(layer\s+"[^"]+\.Cu"\s+\(type\s+"copper"\)\s+\(thickness\s+([0-9.]+)\)', open(src, encoding='utf-8').read())]
+CU = max(cu_all) if cu_all else 0.035
+PLATING = MM(ds.GetHolePlatingThickness()) or 0.02
 MINW = MM(ds.m_TrackMinWidth) or TRACK
 EDGE = MM(ds.m_CopperEdgeClearance)
-for c in classes.values():
-    if c.get('clearance') and float(c['clearance']) > CLR + 1e-9:
-        warn.append(f"net class {c['name']} asks for {c['clearance']} mm clearance; the router uses one clearance ({CLR} mm) for all nets")
-    if not opt['via_d'] and c.get('via_diameter') and abs(float(c['via_diameter']) - VIA_D) > 1e-9:
-        warn.append(f"net class {c['name']} has its own via size; the router uses the Default class's via ({VIA_D}/{VIA_DRILL} mm) for all nets")
 
 # ---------- zones: planes and ground pours ----------
 zone_layers = {}            # net name -> {layer index: share of the board's box the zone's box covers}
@@ -155,14 +162,16 @@ for name in sorted(by_net):
     w = cval(cname, 'track_width', TRACK)
     is_gnd = pn(name) == 'GND'
     rank = 1 if is_gnd else (2 if w > TRACK + 1e-9 or name in planes else 3)
-    nets.append(dict(name=pn(name), width=w, rank=rank, plane=planes.get(name, -1), skip=False, field=False))
+    vd, vh = class_via(cname)
+    # the net class's clearance, never under the board's smallest (Board Setup > Constraints)
+    nets.append(dict(name=pn(name), width=w, clr=max(cval(cname, 'clearance', CLR), MM(ds.m_MinClearance)), via_d=vd, via_drill=vh, rank=rank, plane=planes.get(name, -1), skip=False, field=False))
 for p in pads:
     if p['net']: p['net'] = pn(p['net'])
 
 NECK = opt['neck'] if opt['neck'] is not None else min(MINW, TRACK)
 ntracks = len(b.GetTracks())
 json.dump(dict(rules=dict(grid=opt['grid'], clr=CLR, edge=EDGE, via_d=VIA_D, via_drill=VIA_DRILL,
-                          iso=[-9, -9, -8, -8], neck=NECK, hole_clr=MM(ds.m_HoleClearance)),
+                          iso=[-9, -9, -8, -8], neck=NECK, hole_clr=MM(ds.m_HoleClearance), cu=CU, plating=PLATING),
                layers=NL, outline=outline, pads=pads, holes=holes, keepouts=keepouts, nets=nets),
           open(dst, 'w'))
 meta = dict(board=os.path.abspath(src), offset=[OX, OY], size=[round(BW, 3), round(BH, 3)], layers=NL,
@@ -170,7 +179,8 @@ meta = dict(board=os.path.abspath(src), offset=[OX, OY], size=[round(BW, 3), rou
             names={v: k for k, v in to_problem.items()},          # problem name -> real net name
             ground=ground, ground_special=ground_special, ground_zone_layers=ground_zone_layers,
             planes={n: l for n, l in planes.items()},
-            rules=dict(clearance=CLR, track=TRACK, via_d=VIA_D, via_drill=VIA_DRILL, edge=EDGE, neck=NECK),
+            rules=dict(clearance=CLR, track=TRACK, via_d=VIA_D, via_drill=VIA_DRILL, edge=EDGE, neck=NECK, cu=CU, plating=PLATING,
+                       vias=sorted({(n['via_d'], n['via_drill']) for n in nets}), clearances=sorted({n['clr'] for n in nets})),
             counts=dict(pads=len(pads), nets=len(nets), holes=len(holes), keepouts=len(keepouts), tracks=ntracks),
             widths=sorted({n['width'] for n in nets}), warnings=warn)
 json.dump(meta, open(metaf, 'w'), indent=1)

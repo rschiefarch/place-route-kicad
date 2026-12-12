@@ -182,6 +182,7 @@ impl Placer {
         let mut netidx: HashMap<String, usize> = HashMap::new();
         let mut parts = vec![];
         let mut pidx = HashMap::new();
+        let mut near: Vec<Option<String>> = vec![]; // per part: the chip it names (footprint field Colocate)
         for pj in parts_j.get("parts").a() {
             let rots = pj
                 .get("rots")
@@ -210,6 +211,7 @@ impl Placer {
                 })
                 .collect();
             pidx.insert(pj.get("ref").s().to_string(), parts.len());
+            near.push(match pj.get("near") { J::Str(s) if !s.is_empty() => Some(s.clone()), _ => None });
             parts.push(Part {
                 name: pj.get("ref").s().to_string(),
                 tall: pj.get("tht").b(),
@@ -394,12 +396,33 @@ impl Placer {
         let on_plane = |n: i32| n >= 0 && (nets[n as usize] == "GND" || planes0.contains(&nets[n as usize].as_str()));
         let supply = |n: i32| n >= 0 && nets[n as usize] != "GND" && (planes0.contains(&nets[n as usize].as_str()) || pins[n as usize].len() >= 4);
         let mut links: Vec<((usize, usize), (usize, usize))> = vec![];
+        // A part that names another part (key "near": that part's reference, from the footprint field
+        // `Colocate`) is tied to it by such a link, whatever the rule "decouple" says: from its pad on a net the
+        // two share (a signal or wired supply before a plane supply before ground) to the other part's least
+        // used pad on that net, or first pad to first pad if they share no net. A bypass capacitor that names its
+        // chip so ends up beside one of that chip's supply pins.
+        let mut named: Vec<(usize, usize, usize, usize)> = vec![]; // part, its pad, the part it names, that part's pad
+        for c in 0..parts.len() {
+            let Some(&k) = near[c].as_ref().and_then(|r| pidx.get(r)) else { continue };
+            let p = &parts[c].rots[0].pads;
+            if p.is_empty() || k == c || parts[k].rots[0].pads.is_empty() {
+                continue;
+            }
+            let has = |n: i32| n >= 0 && parts[k].rots[0].pads.iter().any(|q| q.net == n);
+            let np = p.len();
+            let ci = (0..np).find(|&i| has(p[i].net) && !on_plane(p[i].net)).or((0..np).find(|&i| has(p[i].net) && nets[p[i].net as usize] != "GND")).or((0..np).find(|&i| has(p[i].net))).unwrap_or(0);
+            let net = p[ci].net;
+            let count = |i: usize| named.iter().filter(|e| e.2 == k && e.3 == i).count();
+            let pi = (0..parts[k].rots[0].pads.len()).filter(|&i| has(net) && parts[k].rots[0].pads[i].net == net).min_by_key(|&i| (count(i), i)).unwrap_or(0);
+            named.push((c, ci, k, pi));
+            links.push(((c, ci), (k, pi)));
+        }
         if matches!(rules.get("decouple"), J::Bool(true)) {
             // (capacitor, its supply pad)
             let caps: Vec<(usize, usize)> = (0..parts.len())
                 .filter_map(|k| {
                     let p = &parts[k].rots[0].pads;
-                    if p.len() != 2 || p[0].net == p[1].net {
+                    if p.len() != 2 || p[0].net == p[1].net || named.iter().any(|e| e.0 == k) {
                         return None;
                     }
                     if on_plane(p[1].net) && supply(p[0].net) {
@@ -421,7 +444,8 @@ impl Placer {
                     }
                 }
             }
-            let mut used = vec![0usize; spots.len()];
+            // pins already taken by a capacitor that names its chip count as used
+            let mut used: Vec<usize> = spots.iter().map(|s| named.iter().filter(|e| e.2 == s.0 && e.3 == s.1).count()).collect();
             for &(c, ci) in &caps {
                 let net = parts[c].rots[0].pads[ci].net;
                 // the least used pin of the capacitor's own supply, in chip order
@@ -2040,6 +2064,11 @@ mod tests {
     /// A chip with four fine-pitch pin rows, a part on every signal pin, and supply capacitors: the pin-side
     /// cost, the crossing cost and the decoupling links are all in play.
     fn chip_problem() -> (J, J) {
+        chip_problem_near(&[])
+    }
+
+    /// The same, with parts that name their chip: (part, chip) pairs.
+    fn chip_problem_near(near: &[(&str, &str)]) -> (J, J) {
         let rot = |cy: (f64, f64, f64, f64), pads: &[(String, f64, f64)], r: usize| {
             // quarter turns: (x, y) -> (-y, x)
             let t = |x: f64, y: f64| (0..r).fold((x, y), |(x, y), _| (-y, x));
@@ -2068,10 +2097,27 @@ mod tests {
         for i in 0..4 {
             parts.push(part(&format!("C{i}"), (-1.0, -0.5, 1.0, 0.5), vec![(if i < 2 { "VDD" } else { "+3V3" }.to_string(), -0.5, 0.0), ("GND".to_string(), 0.5, 0.0)]));
         }
-        let pj = format!("{{\"parts\":[{}],\"field\":[]}}", parts.join(","));
+        let mut pj = format!("{{\"parts\":[{}],\"field\":[]}}", parts.join(","));
+        for (r, chip) in near {
+            pj = pj.replace(&format!("\"ref\":\"{r}\""), &format!("\"ref\":\"{r}\",\"near\":\"{chip}\""));
+        }
         let rj = r#"{"edge":0.5,"hole_keep":0.0,"iso_margin":1.0,"rudy_cap":0.5,"edge_units":[],"groups":[],"not_under_body":[],
             "plane_nets":["+3V3"],"crowding_weight":3,"decouple":true,"side":1.0,"crossing_weight":3}"#;
         (json::parse(&pj), json::parse(rj))
+    }
+
+    /// A part that names its chip gets a link to it: a supply capacitor keeps its one link (now to the named
+    /// chip), and a part the automatic rule would not take (a resistor on signal nets) gets one too.
+    #[test]
+    fn named_chip_links() {
+        let count = |near: &[(&str, &str)]| {
+            let (pj, rj) = chip_problem_near(near);
+            Placer::new(&pj, &rj, 40.0, 30.0, 3).nets.iter().filter(|n| n.starts_with("decouple#")).count()
+        };
+        assert_eq!(count(&[]), 4);
+        assert_eq!(count(&[("C0", "U1")]), 4, "a named capacitor is not handed out a second time");
+        assert_eq!(count(&[("C0", "U1"), ("R01", "U1")]), 5, "a named part that is no supply capacitor is tied too");
+        assert_eq!(count(&[("C0", "U9")]), 4, "an unknown part (the export stops on one; the placer alone ignores it): the automatic rule takes the capacitor");
     }
 
     /// With the pin-side cost, the crossing cost and the decoupling links on, a move still reports the true
