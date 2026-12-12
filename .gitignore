@@ -6,3 +6,4 @@ plugin/build/
 *-backups/
 ~*.lck
 fp-info-cache
+/.idea/
