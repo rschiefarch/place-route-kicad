@@ -77,6 +77,11 @@ fault-free board remains in KiCad.
   which they may slide. Connectors and mounting holes thereby remain where the enclosure requires them.
 - **Check.** Each result is verified with KiCad's design rule check before it is applied to the board.
 
+Placement and routing can be used independently. **Place** alone positions the components and creates no
+tracks, for a board that will be routed by other means. **Route (no part moves)** routes an existing placement,
+whether made manually or by an earlier Place action, without moving any component. **Place and route** combines
+them, and is the action that provides the iterative reduction described above (see [Actions](#actions)).
+
 The engine (placer, router and finishing step) is written in Rust and is included in the package as prebuilt
 programs. The plugin that drives it is written in Python.
 
@@ -270,7 +275,8 @@ The demo board in [`examples/demo/`](examples/demo/) is a suitable first test.
    on a 90 x 80 mm board. The four mounting holes are held to their corners. The two long headers are held to the
    top and left edges and may slide along them.
 2. Select **Place and route** on the toolbar. The window opens and reads the board, which takes a few seconds.
-3. Leave **Action** at *Place and route* and set **Shrink** to `both`.
+3. Leave **Action** at *Place and route* and set **Shrink** to `both`. Leave **Place on** at the suggested size,
+   which is intended for a run with shrinking.
 4. Select **Start**. The components are placed and the board is routed, after which the board is reduced step by
    step. Each fault-free size is applied to the board in KiCad as a separate undo step.
 5. Select **Stop** at any time. The last fault-free board remains in KiCad. Without Stop, the run ends when no
@@ -298,7 +304,7 @@ action are disabled, and all settings are disabled while a run is in progress.
 | **Action** | Place and route | The operation to perform; see [Actions](#actions). |
 | **Shrink** | none | `none`: the board size is kept. `both`: the board is reduced in both directions. `x` or `y`: only the width or only the height is reduced. With Place, this is also the direction in which the board may be *enlarged* if the starting size does not route. |
 | **step** | automatic | The reduction applied by each shrink step. *automatic* applies 8% after an easy route, 5% after a moderate one, and 3% after a difficult one and after the first size that fails. A fixed 3, 5 or 8% can be selected instead. |
-| **Place on W x H mm** | calculated from the components | The board size from which Place starts. It is a relaxed size: courtyards cover about a third of the board, in the proportions of the existing outline. Another size may be entered. **Present size** restores the size of the existing outline. |
+| **Place on W x H mm** | calculated from the components | The board size on which Place works. The suggested value is a relaxed size intended for automatic shrinking: courtyards cover about a third of the board, in the proportions of the existing outline. For a run without shrinking it is too large and should be reduced to the intended board size. **Present size** enters the size of the existing outline. See [Board size for Place](#board-size-for-place). |
 | **Clear lanes get shallower when the parts stop fitting** | on | Place reserves a clear lane in front of fine-pitch pin rows for the tracks that leave them. When the board is reduced and the components no longer fit, these lanes are made shallower in steps, down to a lower limit derived from the via and clearance rules. |
 | **Locked connectors may slide along their edge** | off | Every locked footprint that has connections may slide along its nearest edge, as if it had `Place` = `edge`. Locked footprints without connections, such as mounting holes, remain with their corner. See [Holding parts in place](#holding-parts-in-place). |
 | **Smallest edge push** | 1.0 mm | When scaling stops, the loop pushes one edge at a time inwards. A push smaller than this value is not attempted, and that edge is complete. |
@@ -333,6 +339,21 @@ action are disabled, and all settings are disabled while a run is in progress.
 Places every free component on a board of the size given in **Place on**, and writes only the component
 positions, the outline and the zones to the board, as one undo step. No tracks are created.
 
+#### Board size for Place
+
+The size on which Place works is set in **Place on W x H mm** and can be chosen freely.
+
+- **The suggested size is a relaxed size.** When the window reads the board it enters a size on which the
+  component courtyards cover about a third of the area (or 12 mm² per pad, whichever is larger), in the
+  proportions of the existing outline. This size is intended as the starting point for automatic shrinking: it
+  is large enough for the first route to succeed easily, and the shrink loop then reduces it.
+- **Without shrinking, the suggested size is too large and should be reduced.** If the board is to be placed and
+  routed once at a fixed size (**Shrink** = `none`), or placed only, the relaxed size leaves far more room than
+  the finished board requires. Enter the intended board size instead. **Present size** enters the size of the
+  existing outline.
+- A smaller size is harder to route. If a size entered manually does not route, the board is enlarged
+  automatically only when **Shrink** is not `none`; with `none` the faults are reported and the size is kept.
+
 Placement follows these rules:
 
 - Components are drawn towards the components they connect to, and crossings between straight-line connections
@@ -349,7 +370,8 @@ Placement follows these rules:
 
 ### Route (no part moves)
 
-Routes the board as placed. No component moves and the board size does not change. If the first route has
+Routes the board as placed. No component moves and the board size does not change. The placement may come from
+an earlier Place action or may have been made manually; this action does not depend on Place. If the first route has
 faults, further attempts are made: first from the retained tracks, with the exits of the open pins protected;
 then with the tracks near each fault removed and routed again.
 
