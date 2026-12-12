@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Wide net classes: supply stubs beside fine-pitch pins are written at the narrow width they were routed at (a
+  0.6 mm supply class gave 93 clearance faults on the test board before), and stubs get their full width back
+  wherever it fits.
+- Test bench (`test/`): three test boards, `run.sh`, `run_all.sh` and a report of times, cycles and results.
+- `plugin/place_board.py`: the Place action from the command line.
+- README: techniques, the idea behind the design, track widths, digital-logic scope.
+
 ## 0.3.0 (2026-12-12)
 
 First public release, as the Place and Route Plugin for KiCad.

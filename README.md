@@ -6,7 +6,35 @@ A KiCad plugin that places the parts of a board, routes it, and can make the boa
 as every size still routes with no faults. It works on your open board in KiCad's PCB editor. Every result goes in
 as one undo step, so you can always step back.
 
-![A routed four-copy test board, 131 x 117 mm, 283 parts](docs/images/render_131x117_hero.jpg)
+![The four-copy test board (283 parts, 737 nets) placed, routed and shrunk to 123.9 x 109.9 mm, perfect](docs/images/quad_123.9x109.9_routed.png)
+
+![A render of the four-copy test board at 131 x 117 mm](docs/images/render_131x117_hero.jpg)
+
+**The idea behind it.** An optimally dense board can only be reached when placement and routing are done
+together, over and over, each informing the other. Placement alone cannot know where tracks will need room;
+routing alone cannot move a part that is in the way. Here every route is evidence about the placement:
+
+- where a route fails, the parts round the fault are shown to be badly placed, so they are moved to make extra
+  space and the board is routed again;
+- where a route succeeds easily, the board has room to spare, so it is made smaller and parts close up the empty
+  space;
+- the loop repeats until no smaller board routes perfectly.
+
+Placement and routing are therefore not two separate steps but one iterative process. This is the fundamental
+concept of the design, and every technique below serves it.
+
+**Made for digital logic.** The main aim is dense digital boards: chips, buses, supplies and their decoupling.
+Analog boards are still as much art as science, and no great regard has been given to the extra concerns of
+analog signals. Those include keeping sensitive nets short and away from noisy ones, ground return paths, guard
+traces, star grounds, matched lengths, and separating analog and digital ground. The router treats every net
+alike, apart from track width and the ground and plane handling. For analog or mixed-signal boards, place the
+analog parts yourself and lock them. The plugin still routes every net (it routes whole boards only), so look
+over the analog routing afterwards and re-route it by hand where it matters.
+
+**The price is time.** Fine-grained iteration means many full routes. The engine is built to run on one core, so a
+run can be left going for a long time without swamping your machine: you can keep working beside it. A small
+board takes minutes to an hour. Large boards can take many hours, but they reach a good density. Stop the run
+at any time and the last perfect board stays in KiCad.
 
 What it does:
 
@@ -30,14 +58,108 @@ order a board.
 
 ---
 
+## Techniques
+
+### Placement
+
+Place puts every free part on the board in one pass of simulated annealing, then tidies up.
+
+- **Starting size.** A relaxed board, in your outline's proportions, on which part courtyards cover about a third
+  of the area (or 12 mm² per pad, whichever is larger). It leaves the router room. The shrink loop takes the size
+  down later, once routes prove there is room to spare.
+- **Annealing.** Parts move, swap and turn in quarter turns. A move is kept if it lowers the score, and sometimes
+  even if it raises it, less often as the search cools. The score adds:
+  - **connection length**: each net's bounding half-perimeter. Nets on a plane are left out, since they never get
+    tracks;
+  - **crowding**: many connections crossing one place;
+  - **crossings**: every crossing between the straight lines of two connections costs a fixed length. A bus whose
+    order is reversed between two chips is a knot that connection length alone does not see;
+  - **side**: a connection that leaves a fine-pitch pin row towards the inside of its chip costs the distance its
+    other end lies behind the row. Parts end up on the side of the chip their pins face;
+  - **decoupling**: each capacitor between a supply and ground is tied to one supply pin of a chip and pulled next
+    to it. Chips with the most pads are served first, one capacitor per supply pin;
+  - **rule breaks**: overlapping courtyards, parts off the board, parts in a clear lane, big parts in a held part's
+    strip.
+- **Clear lanes.** In front of each fine-pitch pin row (pitch up to 1 mm, 6 pins or more) a lane is kept free of
+  other parts, so tracks can leave the pins. At Place the lane is deep: 0.8 mm plus 2.4 mm times the share of the
+  row's pins in use, at most 3.2 mm.
+- **Held parts.** Locked and corner parts stay at their distance from a corner. Edge parts keep their distance from
+  an edge and slide only along it. When held parts are present, the big free parts are placed first, and a held
+  part that runs along more than half an edge keeps big parts out of its strip. When held parts have connections,
+  the side and crossing weights are lowered, because the held parts already fix much of the layout.
+- **Tidy-up.** Legalising removes any overlap left with the smallest moves. A last pass then puts each small part
+  (8 pads at most) on the best free spot within 8 mm of the pins it connects to.
+
+### Routing
+
+Routing runs in two steps, a grid router and a gridless finishing step, followed by KiCad's own check.
+
+- **Grid router: negotiated congestion (PathFinder).** All copper layers that are not planes are covered by a
+  0.1 mm grid, with pads rasterised from their exact shapes. In each round every net is routed by an A* search,
+  with eight directions and vias. A cell used by more than one net costs more, and more again for every round it
+  stays contested, so the nets learn to share the board out. Along the way:
+  - **push and shove**: a walled-in net may pass through another net's track at a price, and that net is routed
+    again;
+  - **neck-down**: next to fine-pitch pads a track narrows to the smallest allowed width;
+  - **hole spacing**: drilled holes keep their hole-to-hole distance;
+  - **late ground**: ground is routed last. Each surface ground pad gets a via to the pour, and the negotiation
+    re-runs round those vias, with thermal spokes kept free. Nets with an inner plane get a via per pad;
+  - **stopping**: the negotiation ends when no cell is shared, after 10 rounds without gain, or when the
+    conflicts are not falling fast enough to reach zero within the round limit;
+  - **pull-tight**: each track is shortened inside its corridor.
+- **Finishing step (gridless).** On exact geometry, it pulls track corners tight at any angle and routes any net
+  the grid left open with a free search, pushing other tracks aside if it must. It also gives late supply pads
+  their vias and rounds corners into arcs.
+- **Check.** A routed copy of the board is checked with `kicad-cli pcb drc`. Perfect means nothing unconnected and
+  no finding that routing can cause.
+
+#### Shrinking: scale, perturbation and edge push, and their order
+
+With Shrink on, routing becomes a loop that makes the board smaller after every perfect route. It uses three
+techniques, always in this order:
+
+1. **Scale.** The whole board gets smaller by a step: 8% after an easy route, 5% after a fair one, 3% after a hard
+   one. The parts keep their places relative to each other. The size difference is taken mostly from the
+   emptiest columns and rows, so the crowded middle keeps its room. Held parts follow their corner or edge. If the
+   parts no longer fit, the clear lanes get a notch shallower (x 0.75, down to a floor of twice via plus
+   clearance), and only then are the parts compacted. Route, check, and on success scale again.
+2. **Perturbation**, when a route at some size has faults. Each step is tried in turn until the size is perfect:
+   1. route again from the kept tracks, with the exits of the open pins guarded;
+   2. lift the tracks of every net within 6 mm of a fault and route those again, with no part moved;
+   3. let small parts (12 pads at most) within 4, then 6, 9 and 13 mm of the faults move, with the tracks near
+      the faults lifted.
+
+   Tracks away from the faults are kept, so these routes are quick. A size is given up after 3 perturbations in a
+   row without fewer faults. It is also given up at once when its first route is far off: more than 8 separate
+   conflict groups, or conflicts spread over a fifth of the board. A large scaling step that fails is not
+   perturbed: the size goes back and the step drops to 3%.
+3. **Edge push**, once scaling stops (the parts no longer fit, or a size is given up). Scaling keeps every part's
+   neighbours, so a row of parts from edge to edge stops it even when there is free space beside the row. Edge
+   pushes move one edge at a time:
+   - for each of the four edges, the plugin works out the largest push, from 1 mm up, for which at most 15% of the
+     nets must be routed again. The edge that gains the most area goes first;
+   - three ways of pushing are tried: push only (parts in the way move straight in, each only as far as it must),
+     step aside then push (a part at the edge jumps to the best free spot nearby), and a block pushed as one with
+     its tracks. The legal result that disturbs the fewest pins is used;
+   - every other part, and its tracks, stays exactly where it is, so only the moved parts' nets are routed;
+   - faults go through the perturbation steps above. A push that fails is halved, down to the smallest edge push
+     (1 mm by default), and then that edge is finished.
+
+The run ends when no edge can be pushed any further. The last perfect board is the one in KiCad. If the board's
+own size does not route at the start, the loop first grows it a step at a time (at most 8) until it does.
+
+---
+
 ## Contents
+
+- [Techniques](#techniques)
 
 - [Install](#install)
 - [Quick start](#quick-start)
 - [The window](#the-window)
 - [Actions](#actions)
 - [Holding parts in place](#holding-parts-in-place)
-- [Rules taken from your board](#rules-taken-from-your-board)
+- [Rules taken from your board](#rules-taken-from-your-board) (including [track widths](#track-widths-wider-tracks-for-some-nets))
 - [Shrinking](#shrinking)
 - [Reading the result](#reading-the-result)
 - [Command line](#command-line)
@@ -264,7 +386,25 @@ The plugin reads everything from the board and its project file. There is nothin
 | Ground net | A net called `GND`, or a ground-like net with a zone. Each surface pad gets a via beside it to the ground pour, and stitching vias are added. This happens only if the board has a ground zone; otherwise ground is routed like any other net. |
 | Rule areas | Kept clear, and moved with their part (above). |
 
-Track widths narrow down next to fine-pitch pads where a full-width track would not fit.
+### Track widths: wider tracks for some nets
+
+Each net is routed at the track width of its **net class**, so wider tracks are set up in KiCad itself:
+
+1. In the PCB editor open **File > Board Setup > Design Rules > Net Classes** and add a class, for example
+   `Power` with a 0.5 mm track width.
+2. Assign nets to the class, either way:
+   - on the same page, add a pattern under the net class assignments (`+5V`, `VBUS`, `*PWR*` ...);
+   - in the schematic, put a net class directive label on the wire, or give a net label a `Netclass` field, then
+     run **Tools > Update PCB from Schematic**.
+3. Run the plugin. The window's rules line lists the widths it found.
+
+A wide track narrows only where its full width cannot fit: beside fine-pitch pins, for the short length it needs to
+get clear of them. Everywhere else it keeps its class's width, including the short stubs from supply pads to their
+vias. The narrow width is the board's minimum track width (**Board Setup > Design Rules > Constraints**).
+
+Not yet per class: clearance and via size (the Default class's are used for every net), and a wide track that
+changes layer still goes through one via. For a high-current net, check its vias yourself and add vias in
+parallel where needed.
 
 ## Shrinking
 
@@ -312,6 +452,9 @@ The same steps run without the KiCad window, on board files. They use the system
 `plugin/` of the source tree or of the installed plugin:
 
 ```bash
+# place the parts (as the Place action does); placed.kicad_pcb gets the positions, outline and zones
+python3 plugin/place_board.py board.kicad_pcb placed.kicad_pcb
+
 # route a placed board once
 python3 plugin/route_board.py board.kicad_pcb routed.kicad_pcb
 
@@ -329,6 +472,7 @@ Run any of them with no arguments to see its options.
 - **Tested on Linux x86-64 only.** The package also holds programs for Linux ARM64, macOS and Windows (x86-64
   and ARM64), built by the release workflow, but the plugin has not been run on them yet. On macOS the programs
   are not signed, so macOS may refuse to run them until they are allowed in System Settings > Privacy & Security.
+- **Digital boards.** Nothing special is done for analog signals (see "Made for digital logic" above).
 - **Whole board only.** The plugin routes every net. Existing tracks are removed first; partial routing is not
   supported.
 - **One clearance and one via size** for all nets: the Default net class's. The window shows a note when another
@@ -359,6 +503,9 @@ The release package with all six platforms is built by the GitHub workflow in `.
 when a `v*` tag is pushed: Linux on musl (static programs that run on any distribution), macOS for Intel and
 Apple silicon, and Windows with the C runtime built in.
 
+To check a change, run the test boards before and after it and compare the reports (`test/run.sh single`,
+`test/run_all.sh`; see [test/README.md](test/README.md)).
+
 For development, `plugin/install_dev.sh FOLDER` builds the programs and copies them with the scripts straight into
 a plugin folder, for example `~/.local/share/kicad/10.0/plugins/place-route`, so scripts and programs never get
 out of step. Uninstall the packaged plugin first, or KiCad shows two buttons.
@@ -371,6 +518,7 @@ Layout:
 | `src/main.rs`, `src/bin/` | The programs the plugin runs: `routeralg` (route), `finish`, `place`, `adjust` (compaction, perturbation, edge pushes). |
 | `plugin/` | The KiCad plugin: window, board reading and writing, the shrink loop. |
 | `examples/demo/` | A demo board to try, and a routed result. |
+| `test/` | The test bench: three test boards (86, 165 and 283 parts), scripts that run them and report times, cycles and results, and reference reports. See [test/README.md](test/README.md). |
 | `docs/` | [How it works](docs/how-it-works.md), and pictures. |
 
 ## Licence

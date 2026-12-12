@@ -1338,6 +1338,27 @@ impl R {
                 }
             }
         }
+        // Give the stubs their full width back wherever it fits, as `widen_net` does for routed tracks: a stub
+        // may narrow beside a fine-pitch pad, but the rest of it, and every stub of a pad with room round it,
+        // is drawn at the net's own width. A cell leaves the neck zone when a full-width track fits there (own
+        // copper is lifted here, everything else is as it will stay). Before 2026-12-12 stubs stayed narrow for
+        // their whole length: a 0.6 mm supply class got 0.15 mm stubs at every pad.
+        if self.cur_neck.is_some() && !self.nets[gn].zone.is_empty() {
+            let n2 = self.n2;
+            let (mut seen, mut stay): (HashSet<u32>, HashSet<u32>) = (HashSet::new(), HashSet::new());
+            for p in &paths {
+                for &v in p {
+                    let (l, c) = (v as usize / n2, v as usize % n2);
+                    seen.insert(c as u32);
+                    let ok = !self.block[ri][l][c] && self.hard[ri][l][c] == 0 && self.soft[ri][l][c] == 0 && (field || !self.isob[ri][c]);
+                    if !ok {
+                        stay.insert(c as u32);
+                    }
+                }
+            }
+            self.nets[gn].zone.retain(|c| !seen.contains(c) || stay.contains(c));
+            self.set_neck(Some(gn));
+        }
         let mut hs = hs;
         hs.extend(self.path_shapes(&paths, w));
         self.stamp(&hs, 1, true);
@@ -2507,7 +2528,10 @@ impl R {
             let (pieces, vias) = self.segs(&self.nets[n].paths, self.nets[n].w);
             let (mut pieces, mut vias) = (pieces, vias);
             if !self.nets[n].fan.is_empty() {
-                self.set_neck(None);
+                // the fan-out stubs were laid with the net's neck zone when fan_neck is on (see `fanout`), so they
+                // must be written the same way: without it a wide supply class came out at full width between
+                // fine-pitch pins (0.6 mm stubs laid as 0.15 mm: 80 clearance faults on the test board)
+                self.set_neck(if self.p.fan_neck { Some(n) } else { None });
                 let (p2, v2) = self.segs(&self.nets[n].fan, self.nets[n].w);
                 pieces.extend(p2);
                 vias.extend(v2);
