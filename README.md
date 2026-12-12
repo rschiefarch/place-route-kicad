@@ -1,9 +1,6 @@
 # Place and Route Plugin for KiCad
 
-Version 0.3.0 · KiCad 10 · Linux, macOS, Windows (x86-64 and ARM64) · GPL-3.0-or-later
-
-> This document describes the source in this repository. Parts of it are newer than the 0.3.0 package on the
-> Releases page; see [What is newer than the 0.3.0 package](#what-is-newer-than-the-030-package).
+Version 0.4.0 · KiCad 10 · Linux, macOS, Windows (x86-64 and ARM64) · GPL-3.0-or-later
 
 The Place and Route Plugin for KiCad places the components of a printed circuit board, routes it, and optionally
 reduces the board size in steps for as long as each size routes without faults. It operates on the board open in
@@ -208,7 +205,7 @@ not route at its initial size, the loop first enlarges it one step at a time (ei
 
 - [Overview](#overview)
 - [Techniques](#techniques)
-- [Install](#install) (and [what is newer than the 0.3.0 package](#what-is-newer-than-the-030-package))
+- [Install](#install)
 - [Quick start](#quick-start)
 - [The window](#the-window)
 - [Actions](#actions)
@@ -242,7 +239,7 @@ Requirements:
 
 Procedure:
 
-1. Download `place-route-kicad-0.3.0.zip` from the
+1. Download `place-route-kicad-0.4.0.zip` from the
    [Releases page](https://github.com/rschiefarch/place-route-kicad/releases).
 2. In the KiCad main window, open **Plugin and Content Manager**, select **Install from File...** and choose the
    zip file.
@@ -253,19 +250,6 @@ Procedure:
 The **Place and route** button then appears on the top toolbar of the PCB editor.
 
 To remove the plugin, uninstall it in the Plugin and Content Manager.
-
-### What is newer than the 0.3.0 package
-
-The 0.3.0 package was built before the following changes. Until the next release they are available only from
-the source (see [Building from source](#building-from-source)):
-
-- vias in parallel where a wide track changes layer;
-- clearance and via size per net class. The 0.3.0 package applies the Default class's clearance and via to every
-  net, and its window contains a **Via** setting that has since been removed;
-- the `Colocate` field;
-- a correction for net classes wider than about 0.3 mm, which produced clearance faults beside fine-pitch pins in
-  0.3.0;
-- `plugin/place_board.py` and the test bench in `test/`.
 
 ## Quick start
 
@@ -666,7 +650,7 @@ git clone https://github.com/rschiefarch/place-route-kicad
 cd place-route-kicad
 cargo build --release      # the programs: routeralg, finish, place, adjust
 cargo test --release       # the placer's tests
-plugin/build_zip.sh        # a package for this machine: plugin/dist/place-route-kicad-0.3.0-<system>-<cpu>.zip
+plugin/build_zip.sh        # a package for this machine: plugin/dist/place-route-kicad-0.4.0-<system>-<cpu>.zip
 ```
 
 The release package for all six platforms is built by the GitHub workflow in `.github/workflows/release.yml`

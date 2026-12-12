@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-12)
 
 - Wide net classes: supply stubs beside fine-pitch pins are written at the narrow width they were routed at (a
   0.6 mm supply class gave 93 clearance faults on the test board before), and stubs get their full width back

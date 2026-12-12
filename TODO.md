@@ -41,19 +41,17 @@ measurements behind them, are in [docs/decisions.md](docs/decisions.md).
 
 ## Platforms and release
 
-12. **A release with the changes since 0.3.0**: vias in parallel, clearance and via size per net class,
-    `Colocate`, the guide option.
-13. **Tests on macOS and Windows.** The programs are built for both but have not been run.
-14. Signed programs for macOS.
-15. Registration in the KiCad Plugin and Content Manager repository.
-16. Reading the board through the KiCad API instead of the `pcbnew` module, which KiCad plans to remove in
+12. **Tests on macOS and Windows.** The programs are built for both but have not been run.
+13. Signed programs for macOS.
+14. Registration in the KiCad Plugin and Content Manager repository.
+15. Reading the board through the KiCad API instead of the `pcbnew` module, which KiCad plans to remove in
     version 11.
 
 ## Testing
 
-17. Reference reports for the three test boards in `test/reference/`, so that a change can be compared with a
+16. Reference reports for the three test boards in `test/reference/`, so that a change can be compared with a
     known result.
-18. A two-layer test board in `test/boards/`; the present test boards all have four copper layers.
-19. A test board with a wide net class, with `test/via_groups.py` run as part of the test bench.
-20. A run of the plugin's window inside KiCad after each change to it; recent changes to the window were checked
+17. A two-layer test board in `test/boards/`; the present test boards all have four copper layers.
+18. A test board with a wide net class, with `test/via_groups.py` run as part of the test bench.
+19. A run of the plugin's window inside KiCad after each change to it; recent changes to the window were checked
     from the command line only.

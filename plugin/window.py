@@ -79,7 +79,7 @@ class Window:
         self.run = pipeline.Run(self.workdir, say=lambda s, t, f=None: self.q.put(('say', s, t, f)), cancel=self.cancel)
 
         r = self.root = tk.Tk()
-        r.title('Place and Route 0.3.0')
+        r.title('Place and Route 0.4.0')
         r.geometry('900x820')
         r.protocol('WM_DELETE_WINDOW', self.on_close)
         f = ttk.Frame(r, padding=10); f.pack(fill='both', expand=True)
