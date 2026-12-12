@@ -70,3 +70,24 @@ Choices made when the plugin was moved into its own repository (2026-12-12). Eac
     without the field. A wrong reference stops with a message.
   - Not checked: the window inside KiCad after the via box was removed (the code compiles; the command line
     path is what was run).
+- **Scale steps route from nothing; an optional guide from the route before (2026-12-12).** After a scale step
+  every component has moved relative to the others, so the old tracks do not fit and the board is routed from an
+  empty state (owner: retained for the initial release, as the simplest). Perturbations and edge pushes keep
+  tracks. Added as an option, off by default (`guide=1` for `shrink_board.py`, router `guide=FILE`): each track
+  of the route before is carried to where its net's pads now stand (each node moves by the 1/distance-squared
+  weighted move of the net's own pads) and cells within 0.3 mm of it on the same layer cost that net 30% less.
+  The route is still made from nothing; the old route is a preference only.
+  - One measurement, single test board, four cycles, first route identical in both runs:
+
+    | | without guide | with guide |
+    |---|---|---|
+    | cycle 2, 94.7 x 84.3 mm | 43 rounds, 160 s, 4988 mm, 265 vias | 30 rounds, 73 s, 5270 mm, 288 vias |
+    | cycle 3 | 90.0 x 80.1: 23 rounds, 72 s | 87.1 x 77.6: 26 rounds, 91 s |
+    | cycle 4 | 82.8 x 73.7: 52 rounds, 139 s, 4816 mm, 293 vias | 80.1 x 71.4: 53 rounds, 86 s, 5298 mm, 338 vias |
+    | four cycles | 539 s, perfect at 82.8 x 73.7 | 451 s, perfect at 80.1 x 71.4 |
+
+  - Reading: at the one size both runs share (cycle 2) the guide halves the time. Later cycles are at different
+    sizes, because the guided run was judged easier and took a larger step, so they do not compare directly.
+    The guided routes are longer and have more vias (about 6% and 9% at the shared size), and the gap grows
+    with each step: the detours of a larger board are carried along. Whether that costs board size at the end
+    of a full loop is not measured. Off by default until a full loop has been compared.

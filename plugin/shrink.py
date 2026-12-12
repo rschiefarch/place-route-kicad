@@ -165,7 +165,7 @@ class Loop:
                                           slide=True, slide_step=0.04, slide_min=1.0, stall=10,
                            auto_step=True, step_easy=0.92, step_fair=0.95, resume=None,
                            pace=10, give_clusters=8, give_cover=0.2, phase=None,
-                           slide_nets=0.15, slide_far=8.0, lane=None, lane_auto=True, lane_notch=0.75, via=None), **o)
+                           slide_nets=0.15, slide_far=8.0, lane=None, lane_auto=True, lane_notch=0.75, via=None, guide=False), **o)
         self.root = run.wd
         self.cycle = 0
         self.size = None
@@ -178,7 +178,7 @@ class Loop:
 
     def r(self, name): return os.path.join(self.root, name)
 
-    def attempt(self, board, placement, what, warm=None, guard=None, shift=None, shift2=None):
+    def attempt(self, board, placement, what, warm=None, guard=None, shift=None, shift2=None, guide=None):
         """Route `board` (a placed board file) in a new cycle folder and check it."""
         run, o = self.run, self.o
         self.cycle += 1; self.what = what
@@ -194,6 +194,8 @@ class Loop:
         extra = ['save=paths.txt']
         if o['stall']: extra.append(f"stall={o['stall']}")      # end the negotiation after this many rounds without gain
         if warm: extra.append(f'warm={warm}')
+        # a scale step routes from nothing, but may follow the route of the size before (option guide)
+        if guide and o.get('guide'): extra.append(f'guide={guide}')
         if warm and shift and (shift[0] or shift[1]): extra.append(f'warm_shift={shift[0]:.4f}:{shift[1]:.4f}')
         if warm and shift2: extra.append(f'warm_shift2={shift2[0]:.4f}:{shift2[1]:.4f}')
         if guard: extra.append('guard_at=' + ','.join(f'{x:.4f}:{y:.4f}' for x, y in guard))
@@ -439,7 +441,7 @@ class Loop:
                 run.say('place', f"The parts no longer fit at {w} x {h} mm: going on from {w0} x {h0} mm in {dirs[di]} only", None)
                 continue
             board = self.place(cur['board'], pl, f'b{self.cycle + 1:03d}.kicad_pcb')
-            cur = self.attempt(board, pl, 'shrink step')
+            cur = self.attempt(board, pl, 'shrink step', guide=cur.get('paths'))
             first = True
 
     # ------------------------------------------------------------ one edge at a time

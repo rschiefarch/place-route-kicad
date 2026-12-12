@@ -53,6 +53,12 @@ pub struct Params {
     pub warm: String, // start from the paths of an earlier run on the same grid (see R::load_warm)
     pub warm_shift: (f64, f64), // mm the board's parts were shifted by since the warm file was saved (a board cut on one side)
     pub warm_shift2: Option<(f64, f64)>, // the shift of a block of parts that was pushed as one (an edge step): nets wholly in it keep their tracks, moved
+    // guide=FILE: the paths of an earlier route of the same circuit with the parts elsewhere (a board that was
+    // scaled). Each old track is carried to where its net's pads stand now, and cells near it cost that net
+    // less (guide_f per step, within guide_r mm): the search starts from a layout that worked.
+    pub guide: String,
+    pub guide_f: f32,
+    pub guide_r: f64,
     pub warm_pf: f32, // sharing price a warm start begins negotiating at (high: kept tracks are not cut cheaply)
     // Stop negotiating after this many rounds without fewer contested cells (0: never, the default). Tried
     // at 8 for warm starts (2026-12-10): at 70.8 x 63.1 mm it stopped after 31 rounds with a net open that
@@ -112,6 +118,9 @@ impl Default for Params {
             warm: String::new(),
             warm_shift: (0.0, 0.0),
             warm_shift2: None,
+            guide: String::new(),
+            guide_f: 0.7,
+            guide_r: 0.3,
             warm_pf: 4.0,
             stall: 0,
             fan_neck: true,
@@ -134,6 +143,7 @@ impl Params {
         match k {
             "save" => return self.save = v.to_string(),
             "warm" => return self.warm = v.to_string(),
+            "guide" => return self.guide = v.to_string(),
             "guard_at" => return self.guard_at = v.to_string(),
             "warm_shift" => {
                 let (x, y) = v.split_once(':').expect("warm_shift=dx:dy");
@@ -169,6 +179,8 @@ impl Params {
             "shove" => self.shove = f() != 0.0,
             "spokes" => self.spokes = f() != 0.0,
             "warm_pf" => self.warm_pf = f() as f32,
+            "guide_f" => self.guide_f = f() as f32,
+            "guide_r" => self.guide_r = f(),
             "stall" => self.stall = f() as usize,
             "fan_neck" => self.fan_neck = f() != 0.0,
             "pace" => self.pace = f() as usize,
@@ -221,6 +233,7 @@ struct Net {
     vri: usize,            // probe radius index of that disc
     clr: f64,              // this net's clearance (its net class's); between two nets the larger one counts
     nri: Option<usize>,    // probe index of its neck width, if it may narrow
+    guide: Vec<u32>,       // nodes (layer, cell) near where this net ran in an earlier route (see Params::guide)
     failed: bool,
     blocked: bool,
     span: f64,
@@ -303,6 +316,9 @@ pub struct R {
     nz: Vec<u32>,
     nzep: u32,
     cur_neck: Option<usize>,
+    // guide of the net in hand: nodes marked with the present gdep cost guide_f per step
+    gd: Vec<u32>,
+    gdep: u32,
     // drilled-hole spacing, one map per hole size in use: cells where a new hole of that size would be too
     // close to an existing via's hole
     holes: Vec<Vec<u16>>,
@@ -459,6 +475,7 @@ impl R {
                 vri,
                 clr: nclr,
                 nri,
+                guide: vec![],
                 failed: false,
                 blocked: false,
                 span: 0.0,
@@ -533,6 +550,8 @@ impl R {
             nz: vec![0; n2],
             nzep: 0,
             cur_neck: None,
+            gd: vec![0; nl * n2],
+            gdep: 1,
             holes: hole_d.iter().map(|_| vec![0; n2]).collect(),
             hole_d,
             hole_gap: 0.25 + 0.02,
@@ -842,6 +861,13 @@ impl R {
     /// Select whose neck zone applies (None: no narrowing).
     fn set_neck(&mut self, n: Option<usize>) {
         self.set_via(n, true);
+        self.gdep += 1;
+        if let Some(n) = n {
+            for k in 0..self.nets[n].guide.len() {
+                let v = self.nets[n].guide[k] as usize;
+                self.gd[v] = self.gdep;
+            }
+        }
         self.nzep += 1;
         self.cur_neck = None;
         if let (Some(n), Some(rn)) = (n, n.and_then(|n| self.nets[n].nri)) {
@@ -977,7 +1003,7 @@ impl R {
                 }
                 let mc = m % n2;
                 let occ = if self.forced[m] == self.fep { 0 } else { self.soft[self.eri(ri, mc)][l][mc] };
-                let step = if k < 4 { 1.0 } else { SQ2 };
+                let step = (if k < 4 { 1.0 } else { SQ2 }) * if self.gd[m] == self.gdep { self.p.guide_f } else { 1.0 };
                 let hist = if use_hist { self.hist[m] } else { 0.0 };
                 let turn = if it.d >= 0 && it.d as usize != k { self.turn } else { 0.0 };
                 let ng = it.g + (step + hist) * (1.0 + pf * occ as f32) + turn;
@@ -999,7 +1025,8 @@ impl R {
                         continue;
                     }
                     let hist = if use_hist { self.histv[c] } else { 0.0 };
-                    let ng = it.g + (self.via_cost * self.cv_cost + hist) * (1.0 + pf * occ);
+                    let gf = if self.gd[m] == self.gdep && self.gd[n] == self.gdep { self.p.guide_f } else { 1.0 };
+                    let ng = it.g + (self.via_cost * self.cv_cost * gf + hist) * (1.0 + pf * occ);
                     if self.seen[m] != ep || ng < self.gc[m] {
                         self.seen[m] = ep;
                         self.gc[m] = ng;
@@ -2000,6 +2027,12 @@ impl R {
                 continue;
             }
             let _ = writeln!(s, "N\t{}\t{}", self.nets[n].name, self.pad_sig(n));
+            // the pads' centres in the net's own pad order, for guide=
+            s.push('Q');
+            for &k in &self.nets[n].pads {
+                let _ = write!(s, " {:.4} {:.4}", self.pads[k].x, self.pads[k].y);
+            }
+            s.push('\n');
             for p in &self.nets[n].paths {
                 s.push('P');
                 for v in p {
@@ -2009,6 +2042,86 @@ impl R {
             }
         }
         std::fs::write(file, s).expect("write paths");
+    }
+
+    /// Read `guide=`: for every net of the earlier route, carry each node of its paths to where the net's pads
+    /// stand now (each node moves by the average move of the net's pads, weighted by 1 / distance squared, so
+    /// a track end stays on its pad) and mark the nodes within guide_r of it on the same layer.
+    fn load_guide(&mut self) {
+        let Ok(text) = std::fs::read_to_string(&self.p.guide) else {
+            println!("guide: cannot read {}", self.p.guide);
+            return;
+        };
+        let (g, nx, ny, n2) = (self.g, self.nx as i64, self.ny as i64, self.n2);
+        let (mut nx0, mut ny0) = (0i64, 0i64);
+        let rc = (self.p.guide_r / g).round().max(0.0) as i64;
+        let mut cur: Option<(usize, Vec<(f64, f64)>)> = None; // net, its old pad centres
+        let mut name = "";
+        let mut marks: HashSet<u32> = HashSet::new();
+        let mut nets = 0usize;
+        let flush = |r: &mut R, cur: &mut Option<(usize, Vec<(f64, f64)>)>, marks: &mut HashSet<u32>| {
+            if let Some((n, _)) = cur.take() {
+                if !marks.is_empty() {
+                    let mut v: Vec<u32> = marks.drain().collect();
+                    v.sort_unstable();
+                    r.nets[n].guide = v;
+                }
+            }
+            marks.clear();
+        };
+        for line in text.lines() {
+            if let Some(h) = line.strip_prefix("H\t") {
+                let f: Vec<&str> = h.split('\t').collect();
+                if f.len() != 4 || f[0] != format!("{}", self.g) || f[3] != format!("{}", self.nl) {
+                    println!("guide: {} is for another grid or layer count, not used", self.p.guide);
+                    return;
+                }
+                nx0 = f[1].parse().unwrap_or(0);
+                ny0 = f[2].parse().unwrap_or(0);
+            } else if let Some(r) = line.strip_prefix("N\t") {
+                flush(self, &mut cur, &mut marks);
+                name = r.split('\t').next().unwrap_or("");
+            } else if let Some(r) = line.strip_prefix("Q") {
+                let v: Vec<f64> = r.split_whitespace().filter_map(|t| t.parse().ok()).collect();
+                if let Some(&n) = self.netidx.get(name) {
+                    if v.len() == 2 * self.nets[n].pads.len() && !v.is_empty() {
+                        cur = Some((n, v.chunks(2).map(|c| (c[0], c[1])).collect()));
+                        nets += 1;
+                    }
+                }
+            } else if let (Some(r), Some((n, old))) = (line.strip_prefix("P"), cur.as_ref()) {
+                if nx0 <= 0 || ny0 <= 0 {
+                    continue;
+                }
+                let now: Vec<(f64, f64)> = self.nets[*n].pads.iter().map(|&k| (self.pads[k].x, self.pads[k].y)).collect();
+                for tok in r.split_whitespace() {
+                    let Ok(v) = tok.parse::<i64>() else { continue };
+                    let (l, c) = (v / (nx0 * ny0), v % (nx0 * ny0));
+                    if l as usize >= self.nl {
+                        continue;
+                    }
+                    let (x, y) = ((c % nx0) as f64 * g, (c / nx0) as f64 * g);
+                    let (mut sw, mut dx, mut dy) = (0.0, 0.0, 0.0);
+                    for (o, q) in old.iter().zip(&now) {
+                        let w = 1.0 / ((x - o.0).powi(2) + (y - o.1).powi(2) + 0.01);
+                        sw += w;
+                        dx += w * (q.0 - o.0);
+                        dy += w * (q.1 - o.1);
+                    }
+                    let (i, j) = (((x + dx / sw) / g).round() as i64, ((y + dy / sw) / g).round() as i64);
+                    for b in -rc..=rc {
+                        for a in -rc..=rc {
+                            if a * a + b * b <= rc * rc && i + a >= 0 && j + b >= 0 && i + a < nx && j + b < ny {
+                                marks.insert((l as usize * n2 + ((j + b) * nx + i + a) as usize) as u32);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        flush(self, &mut cur, &mut marks);
+        println!("guide: {} nets follow their earlier route (steps near it cost x{})", nets, self.p.guide_f);
+        self.stats.push(("guided".into(), nets.to_string()));
     }
 
     /// Paths of an earlier run (`save=`), for the nets that can keep them: same grid, and the net's pads
@@ -2525,6 +2638,9 @@ impl R {
         // ---- negotiated congestion
         // warm start: nets whose pads have not moved and whose old tracks are still on free ground keep them;
         // the rest are routed against those, and negotiation then only touches what is in conflict
+        if !self.p.guide.is_empty() {
+            self.load_guide();
+        }
         let warm = if self.p.warm.is_empty() { HashMap::new() } else { self.load_warm() };
         if !warm.is_empty() && self.p.guard > 0.0 {
             self.guard_exits(&order);

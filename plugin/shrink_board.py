@@ -17,11 +17,11 @@ import pipeline, shrink
 def main():
     if len(sys.argv) < 3: sys.exit(__doc__)
     board, out = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
-    o = dict(shrink='both', step=0.97, work=None, rounds=60, arcs=1.0, patience=3, far=6, max_cycles=200)
+    o = dict(shrink='both', step=0.97, work=None, rounds=60, arcs=1.0, patience=3, far=6, max_cycles=200, guide=0)
     for a in sys.argv[3:]:
         k, v = a.split('=', 1)
         if k not in o: sys.exit(f'unknown key {k}')
-        o[k] = v if k in ('work', 'shrink') else (int(v) if k in ('rounds', 'patience', 'far', 'max_cycles') else float(v))
+        o[k] = v if k in ('work', 'shrink') else (int(v) if k in ('rounds', 'patience', 'far', 'max_cycles', 'guide') else float(v))
     t0 = time.time()
     run = pipeline.Run(o.pop('work') or tempfile.mkdtemp(prefix='routeralg_'),
                        say=lambda s, t, f=None: None if t.startswith('Round ') else print(f'[{time.time() - t0:6.0f}s] {t}', flush=True))
