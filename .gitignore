@@ -1,0 +1,8 @@
+/target
+__pycache__/
+plugin/dist/
+plugin/build/
+*.kicad_prl
+*-backups/
+~*.lck
+fp-info-cache

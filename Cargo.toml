@@ -1,0 +1,15 @@
+[package]
+name = "routeralg"
+version = "0.3.0"
+edition = "2021"
+description = "Placer, grid router and gridless finishing step of the Place and Route Plugin for KiCad"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/rschiefarch/place-route-kicad"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+debug = false
+lto = true
+codegen-units = 1

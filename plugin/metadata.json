@@ -1,0 +1,35 @@
+{
+  "$schema": "https://go.kicad.org/pcm/schemas/v1",
+  "name": "Place and Route Plugin for KiCad",
+  "description": "Places and routes a board, and can shrink it while every size routes perfectly",
+  "description_full": "Places the parts of a board, routes it, and can make the board smaller step by step for as long as every size routes with no faults. The router negotiates congestion on a fine grid (exact pad shapes, push-and-shove) and is followed by a gridless finishing step (any-angle pull-tight, leftover nets, rounded corners). Rules come from the board: net class track widths, clearance, via size, zones as planes and ground pours. Parts can be held in place: locked, kept at a distance from a corner, or held to an edge and free to slide along it. Every result goes into the open board as one undo step and is checked with KiCad's design rule check. The engine is written in Rust and shipped inside the package.",
+  "identifier": "com.github.rschiefarch.place-route",
+  "type": "plugin",
+  "author": {
+    "name": "rschiefarch",
+    "contact": {
+      "web": "https://github.com/rschiefarch/place-route-kicad"
+    }
+  },
+  "license": "GPL-3.0",
+  "resources": {
+    "homepage": "https://github.com/rschiefarch/place-route-kicad"
+  },
+  "versions": [
+    {
+      "version": "0.3.0",
+      "status": "testing",
+      "kicad_version": "10.0",
+      "runtime": "ipc",
+      "platforms": [
+        "linux"
+      ]
+    }
+  ],
+  "tags": [
+    "autorouter",
+    "placement",
+    "routing",
+    "shrink"
+  ]
+}

@@ -1,0 +1,373 @@
+# Place and Route Plugin for KiCad
+
+Version 0.3.0 · KiCad 10 · Linux x86-64 · GPL-3.0-or-later
+
+A KiCad plugin that places the parts of a board, routes it, and can make the board smaller step by step for as long
+as every size still routes with no faults. It works on your open board in KiCad's PCB editor. Every result goes in
+as one undo step, so you can always step back.
+
+![A routed four-copy test board, 131 x 117 mm, 283 parts](docs/images/render_131x117_hero.jpg)
+
+What it does:
+
+- **Place**: puts every free part on the board, near the parts it connects to, keeping supply capacitors next to
+  their chip's supply pins and leaving room for tracks in front of fine-pitch pin rows.
+- **Route**: routes every net. A grid router (negotiated congestion on a 0.1 mm grid, exact pad shapes,
+  push-and-shove) is followed by a gridless finishing step that pulls tracks tight at any angle, closes nets the
+  grid left open and can round corners into arcs.
+- **Shrink**: after each perfect route the board is made smaller, and placed and routed again, until a size no longer
+  routes. The last perfect board is what you keep.
+- **Hold parts in place**: locked parts, parts held at a distance from a corner, and parts held to an edge that may
+  slide along it. Connectors and mounting holes stay where your enclosure needs them while everything else moves.
+- **Check**: each result is checked with KiCad's own design rule check before it goes into your board.
+
+The engine (placer, router and finishing step) is written in Rust and ships inside the package as ready-built
+programs. The plugin around it is Python.
+
+**Status.** This is an early release, tested on a set of test boards with up to 283 parts and 737 nets, on two and
+four copper layers. It has not yet been used for a board that was ordered. Check every result yourself before you
+order a board.
+
+---
+
+## Contents
+
+- [Install](#install)
+- [Quick start](#quick-start)
+- [The window](#the-window)
+- [Actions](#actions)
+- [Holding parts in place](#holding-parts-in-place)
+- [Rules taken from your board](#rules-taken-from-your-board)
+- [Shrinking](#shrinking)
+- [Reading the result](#reading-the-result)
+- [Command line](#command-line)
+- [Limits of this version](#limits-of-this-version)
+- [Building from source](#building-from-source)
+- [Licence](#licence)
+
+---
+
+## Install
+
+You need:
+
+- **KiCad 10** (tested with 10.0.8) on **Linux x86-64**.
+- The system Python with KiCad's `pcbnew` module. KiCad's Linux packages install it.
+- `python3-venv`, `python3-pip` and `python3-tk`. On Ubuntu or Debian:
+
+  ```bash
+  sudo apt install python3-venv python3-pip python3-tk
+  ```
+
+Then:
+
+1. Download `place-route-kicad-0.3.0-linux-x86_64.zip` from the
+   [Releases page](https://github.com/rschiefarch/place-route-kicad/releases).
+2. In KiCad's main window, open **Plugin and Content Manager**, press **Install from File...** and choose the zip.
+3. Open **Preferences > Preferences > Plugins** and tick **Enable KiCad API**.
+4. Restart KiCad. On the first start KiCad sets up the plugin's own Python environment and installs
+   `kicad-python` into it. This can take a minute or two.
+
+The **Place and route** button then appears on the PCB editor's top toolbar.
+
+To remove the plugin, uninstall it in the Plugin and Content Manager.
+
+## Quick start
+
+Try it on the demo board in [`examples/demo/`](examples/demo/) first:
+
+1. Open `examples/demo/demo.kicad_pro` in KiCad and open its PCB. The 86 parts lie scattered and overlapping on a
+   90 x 80 mm board. The four mounting holes are held to their corners. The two long headers are held to the top
+   and left edges and may slide along them.
+2. Press **Place and route** on the toolbar. The window opens and reads the board, which takes a few seconds.
+3. Leave **Action** at *Place and route* and set **Shrink** to `both`.
+4. Press **Start**. The parts are placed and the board is routed. Then the board shrinks step by step. Each
+   perfect size goes into the board in KiCad as its own undo step, so you can watch the board get smaller.
+5. Press **Stop** whenever you like. The last perfect board stays in KiCad. Without Stop, the run ends by itself
+   when no smaller size routes.
+6. Look at the board, run KiCad's own DRC if you like, then save. The plugin never saves your board.
+
+[`examples/demo/routed/`](examples/demo/routed/) holds the result of one such run: perfect at 76.7 x 72.0 mm,
+four copper layers.
+
+For your own board: draw the board outline on Edge.Cuts, have all the footprints on the board (Update PCB from
+Schematic), and set the net classes, clearance and zones you want. Lock or label the parts that must stay put
+(see [Holding parts in place](#holding-parts-in-place)). Then press the button.
+
+## The window
+
+The window has a **Status** panel on the left, **Settings** on the right, a line with the rules read from your
+board, a **Log**, and the **Start / Stop** and **Close** buttons. Settings that do not apply to the chosen action
+are greyed out, and all settings are greyed out while a run is going.
+
+### Settings
+
+| Setting | Default | What it does |
+|---|---|---|
+| **Action** | Place and route | What to do: see [Actions](#actions). |
+| **Shrink** | none | `none`: keep the board size. `both`: make the board smaller in both directions. `x` or `y`: only its width or only its height. With Place, this is also the direction the board may *grow* if the starting size does not route. |
+| **step** | automatic | How much smaller each shrink step makes the board. *automatic* uses 8% after an easy route, 5% after a fair one, and 3% after a hard one and after the first size that fails. You can also choose a fixed 3, 5 or 8%. |
+| **Place on W x H mm** | worked out from the parts | The board size Place starts from. It is a relaxed size: courtyards cover about a third of the board, in your outline's proportions. Type another size if you want. **Present size** puts your outline's own size back. |
+| **Clear lanes get shallower when the parts stop fitting** | on | Place leaves a clear lane in front of fine-pitch pin rows, for the tracks that leave them. When the board shrinks and the parts no longer fit, these lanes get shallower step by step, down to a floor taken from your via and clearance rules. |
+| **Locked connectors may slide along their edge** | off | Every locked footprint that has connections may slide along its nearest edge, as if it had `Place` = `edge`. Locked footprints with no connections, such as mounting holes, stay with their corner. See [Holding parts in place](#holding-parts-in-place). |
+| **Smallest edge push** | 1.0 mm | When shrinking by scaling stops, the loop pushes one edge at a time inwards. A push smaller than this is not worth a route, and that edge is finished. |
+| **Via** | the board's own | Via pad and hole for every via the router makes: the Default net class's own size, a common size from the list, or your own typed as `pad / hole` in mm (for example `0.6 / 0.3`). |
+| **Finishing step** | on | Runs the gridless finishing step after the grid router. Leave it on, except to see the grid router's result alone. |
+| **Round corners up to** | 1.0 mm | The finishing step rounds track corners into arcs up to this radius. `0` keeps sharp 45° corners. |
+| **Most routing rounds** | 60 | The most negotiation rounds the grid router may take on one route. The router usually stops earlier: after 10 rounds with no gain, or when the conflicts are clearly not falling fast enough. |
+| **Ground stitching vias** | on | Adds stitching vias between ground pours on different layers. Applies only when the board has a ground zone. |
+| **Remove existing tracks and vias** | on | Removes the board's present tracks and vias before routing. The plugin routes the whole board, so it will not start with this unticked if the board has tracks. |
+| **Show every routed cycle in the board, not only perfect ones** | off | Also puts routes that still have faults into the board, each as its own undo step, so you can see what went wrong. |
+
+### Status panel
+
+| Line | Meaning |
+|---|---|
+| Width, Height | The board size being worked on. |
+| Cycle | The number of the present attempt and its kind: first route, shrink step, perturbation (parts near faults moved), edge push. |
+| Phase | READ, PLACE, SHRINK, PERTURBATION, ROUTE, FINISH, CHECK, UPDATE BOARD, then DONE, STOPPED or CANCELLED. |
+| Round | The router's negotiation round within ROUTE. |
+| Cycle progress | While routing: the share of nets no longer in conflict. Afterwards: the share of nets routed. |
+| Info | What is happening now. |
+| Elapsed | Time since Start. |
+| Tracks, Track length, Vias | For the signal nets of the latest route. |
+| Nets routed, Nets left | During ROUTE, "left" counts the nets still in conflict. |
+| Stragglers | Nets that needed the finishing step's extra care. |
+| KiCad check | Unconnected items and rule findings from KiCad's check of the routed board. |
+| Assessment | A plain verdict on this size, for example "easy: a smaller board will most likely route", or "nearly: a local perturbation would probably clear it". |
+
+## Actions
+
+### Place
+
+Places every free part afresh on a board of the size in **Place on**, and writes only the part positions, the
+outline and the zones into your board, as one undo step. No tracks are made.
+
+Where the parts go:
+
+- Parts are pulled towards the parts they connect to, and the placer tries to keep the straight-line connections
+  from crossing.
+- A capacitor between a supply and ground is tied to one supply pin of a chip and placed next to it. Chips with the
+  most pads are served first, one capacitor per supply pin.
+- A connection that leaves a fine-pitch pin row towards the inside of the chip costs extra, so parts end up on the
+  side of a chip that their pins face.
+- Clear lanes are kept in front of fine-pitch pin rows, so tracks can leave the pins.
+- A last pass moves each small part to the best free spot near the pins it connects to.
+- Held parts stay where they are told to (see [Holding parts in place](#holding-parts-in-place)).
+- Parts keep quarter-turn rotations only.
+
+### Route (no part moves)
+
+Routes the board as it is placed. No part moves and the board size does not change. If the first route has faults,
+the plugin tries again: first from the tracks it kept, with the exits of the open pins guarded; then with the
+tracks near each fault lifted and routed again.
+
+### Place and route
+
+Place, then route, then (with **Shrink** not `none`) the shrink loop. This is the main action. If a route has
+faults, the parts near the faults are moved a little (a *perturbation*) and the board is routed again. See
+[Shrinking](#shrinking).
+
+### Route and shrink (parts as placed)
+
+Like Place and route, but it starts from your own placement instead of placing afresh. Use it when you have placed
+the parts yourself (or with an earlier Place) and want the board routed and made smaller from there.
+
+### Start and Stop
+
+**Start** runs the chosen action. While it runs the button becomes **Stop**. Stop ends the run at once. Every
+program the run started is stopped, and whatever is already in your board stays there. **Close** closes the
+window. Every change to the board is a separate undo step in KiCad (**Edit > Undo**, Ctrl+Z).
+
+## Holding parts in place
+
+By default every footprint is free: Place and the shrink loop may move it and turn it. There are three ways to hold
+a part.
+
+### 1. Lock it: fixed distance from its nearest corner
+
+Lock the footprint in KiCad: select it, then right-click and choose **Locking > Lock**. A padlock shows on it.
+
+A locked footprint is not moved by Place or by perturbations. While the board keeps its size it stays exactly where
+it is. When the board shrinks, it keeps its distance from its nearest corner and travels with that corner. The
+nearest corner is judged from the middle of the footprint's courtyard. Its rotation is kept.
+
+Use it for mounting holes, and for connectors whose place is fixed relative to a corner.
+
+### 2. A `Place` field: hold it to a corner or an edge
+
+Give the footprint a field named `Place`:
+
+1. Select the footprint and open its properties (press **E**, or double-click it).
+2. In the fields table press **+** (Add field). Type `Place` as the name and one of the values below as the value.
+3. Untick **Show** so the field is not printed on the board, and press **OK**.
+
+You can also add the field to the symbol in the schematic. **Tools > Update PCB from Schematic** then copies it to
+the footprint.
+
+| `Place` value | What the part does |
+|---|---|
+| `corner` | Keeps its distance from its nearest corner, as a locked part does. |
+| `corner-top-left`, `corner-top-right`, `corner-bottom-left`, `corner-bottom-right` | Keeps its distance from that corner. |
+| `edge` | Held to its nearest edge: keeps its distance from that edge and its rotation, but may **slide along the edge** wherever placement and routing are best. |
+| `edge-top`, `edge-bottom`, `edge-left`, `edge-right` | The same, held to that edge. |
+
+A part with a `Place` field does not need to be locked. Lock it as well if you also want KiCad to stop you moving it
+by hand. The `Place` field then decides what the plugin does.
+
+Put an edge part where you want it before you start: at its distance from the edge, and turned the way it must face.
+The plugin keeps that distance and that rotation, and chooses only the position along the edge.
+
+### 3. The tick box: locked connectors slide
+
+With **Locked connectors may slide along their edge** ticked, every *locked* footprint that has electrical
+connections behaves as `Place` = `edge` for its nearest edge. Locked footprints with no connections (mounting
+holes, fiducials) still stay with their corner. This is a quick way to say "these connectors must be on the board
+edge, but I don't mind where along it", without editing fields. The window's log lists every held part and what it
+does, for example "J22 (slides along the top edge)".
+
+### Big parts keep out of a held part's strip
+
+A held part (locked, corner or edge) that lies along an edge claims a strip of the board:
+
+- it must lie within 3 mm of that edge;
+- it must be longer than half the board along that edge. This is checked again at every board size.
+
+The strip is as deep as the part and runs the whole length of the edge. A free part with a courtyard side over 8 mm
+may not stand in that strip. If it did, it would sit in line with the held part, and the two together would set the
+smallest size the board could shrink to. Small parts may still use the strip.
+
+### Rule areas travel with their part
+
+A rule area (keep-out) belongs to the part inside it, nearest its middle: a fiducial's clear area, or a keep-out
+round a module. Failing that, it belongs to the part whose reference is a word of the area's name, for example
+`FIDUCIAL_CLEAR_FID3` belongs to FID3. The area moves and turns with its part, and the placer keeps other parts out
+of it. A rule area that belongs to no part stays where it is on the sheet.
+
+## Rules taken from your board
+
+The plugin reads everything from the board and its project file. There is nothing to set up for it separately.
+
+| From your board | How it is used |
+|---|---|
+| Board outline (Edge.Cuts) | The routing area. It must be closed. Lines, arcs and rectangles can be shrunk. |
+| Copper layer count | All copper layers are used for routing, except inner layers that are planes (below). |
+| Net classes | The track width of each net. |
+| Default net class | Clearance and via size for all nets (see Limits). |
+| Board design rules | Edge clearance, hole clearance, smallest track width. |
+| Zones | A zone on an inner layer that covers most of the board makes its net a plane on that layer: its pads get a via to the plane instead of tracks. Zones on outer layers are refilled after routing. |
+| Ground net | A net called `GND`, or a ground-like net with a zone. Each surface pad gets a via beside it to the ground pour, and stitching vias are added. This happens only if the board has a ground zone; otherwise ground is routed like any other net. |
+| Rule areas | Kept clear, and moved with their part (above). |
+
+Track widths narrow down next to fine-pitch pads where a full-width track would not fit.
+
+## Shrinking
+
+With **Shrink** set to `both`, `x` or `y`, each perfect route is followed by a smaller board. **Perfect** means
+KiCad's check finds nothing unconnected and no rule finding that routing can cause: clearance, shorts, crossings,
+dangling tracks, hole and edge clearance, track width. Starved thermals, silkscreen findings and footprints that
+differ from the library are shown but do not count.
+
+The loop goes in this order:
+
+1. **Scale.** The board gets smaller by the step. The parts keep their places relative to each other. The size
+   difference is taken mostly from the emptiest columns and rows of the board, so the crowded middle keeps its
+   room. Held parts follow their corner or edge. If the parts no longer fit, the clear lanes get shallower first,
+   and only then are the parts compacted.
+2. **Route** and check.
+3. **On faults, perturb.** In turn: route again from the kept tracks; lift and re-route the tracks near the
+   faults; let small parts within 4, 6, 9 and 13 mm of the faults move. Tracks away from the faults are kept, so
+   these routes are quick. A size is given up after 3 perturbations in a row without fewer faults, or at once if
+   its first route is far off.
+4. **Push edges.** When scaling stops, the edges are pushed in one at a time. For each edge the plugin works out
+   the largest push that needs only a few nets routed again, and the edge that gains the most area goes first.
+   Parts in the edge's way are pushed in, or step aside to a free spot first, whichever disturbs fewer pins;
+   every other part and its tracks stay put. A push that fails is halved, down to **Smallest edge push**.
+5. The run ends when nothing smaller routes. The last perfect board is in KiCad.
+
+If the board's own size does not route (Shrink not `none`), the loop grows it a step at a time in the allowed
+directions, at most 8 times, until it does.
+
+The finishing step's search for leftover nets stops after 150 s on a single route. A size whose last few nets take
+longer than that rarely ends perfect.
+
+## Reading the result
+
+- Each perfect board goes into KiCad as its own undo step, named for example "Place and route: perfect at
+  76.7 x 72.0 mm". Use **Edit > Undo** to step back to a larger size.
+- Zones are refilled after each update.
+- Each run keeps its files in a work folder, `/tmp/routeralg_*/`. `run.log` there has every message of the run
+  with the time. After every route it also has `[diag]` lines: how the conflicts fell, the nets left open with
+  where they were contested, and each fault with the parts round it. Start there when a size fails.
+- Run KiCad's own DRC on the result before you order a board, and look at it.
+
+## Command line
+
+The same steps run without the KiCad window, on board files. They use the system Python (which has `pcbnew`), in
+`plugin/` of the source tree or of the installed plugin:
+
+```bash
+# route a placed board once
+python3 plugin/route_board.py board.kicad_pcb routed.kicad_pcb
+
+# the plugin's window on a board file, without a running KiCad; results are written to out.kicad_pcb
+python3 plugin/route_action.py --file board.kicad_pcb out.kicad_pcb
+
+# route and shrink a placed board (parts as placed); out.kicad_pcb is the smallest perfect board
+python3 plugin/shrink_board.py board.kicad_pcb out.kicad_pcb shrink=both
+```
+
+Run any of them with no arguments to see its options.
+
+## Limits of this version
+
+- **Linux x86-64 only** for the ready-built package. The code is plain Rust and Python. Other systems need the
+  programs built for them (see below) and are untested.
+- **Whole board only.** The plugin routes every net. Existing tracks are removed first; partial routing is not
+  supported.
+- **One clearance and one via size** for all nets: the Default net class's. The window shows a note when another
+  class asks for more.
+- **One side.** Parts are placed on the front only. A part on the back is treated as if it were on the front.
+- **Quarter turns only.** A part at another angle is turned to the nearest quarter turn.
+- Blind and buried vias, cut-outs inside the outline and differential pairs are not handled.
+- Shrinking handles outlines made of lines, arcs and rectangles.
+- Reading the board uses KiCad's `pcbnew` Python module on a saved copy. KiCad plans to remove that module in
+  version 11, so a later version of this plugin will have to read the board through the KiCad API instead.
+- The window uses tkinter (`python3-tk`).
+- The placer's thresholds and the shrink loop's limits were tuned on a few test circuits. Other boards may want
+  other values.
+
+## Building from source
+
+You need Rust (stable, 2021 edition) and the requirements under [Install](#install).
+
+```bash
+git clone https://github.com/rschiefarch/place-route-kicad
+cd place-route-kicad
+cargo build --release      # the programs: routeralg, finish, place, adjust
+cargo test --release       # the placer's tests
+plugin/build_zip.sh        # the installable package: plugin/dist/place-route-kicad-0.3.0-<system>-<cpu>.zip
+```
+
+For development, `plugin/install_dev.sh FOLDER` builds the programs and copies them with the scripts straight into
+a plugin folder, for example `~/.local/share/kicad/10.0/plugins/place-route`, so scripts and programs never get
+out of step. Uninstall the packaged plugin first, or KiCad shows two buttons.
+
+Layout:
+
+| Path | What it is |
+|---|---|
+| `src/` | The Rust engine: `router.rs` (grid router), `finish.rs` (gridless finishing step), `place.rs` (placer), shared geometry and JSON. |
+| `src/main.rs`, `src/bin/` | The programs the plugin runs: `routeralg` (route), `finish`, `place`, `adjust` (compaction, perturbation, edge pushes). |
+| `plugin/` | The KiCad plugin: window, board reading and writing, the shrink loop. |
+| `examples/demo/` | A demo board to try, and a routed result. |
+| `docs/` | [How it works](docs/how-it-works.md), and pictures. |
+
+## Licence
+
+Copyright (C) 2026 rschiefarch.
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any
+later version. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the full text.

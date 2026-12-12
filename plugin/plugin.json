@@ -1,0 +1,29 @@
+{
+  "$schema": "https://go.kicad.org/api/schemas/v1",
+  "identifier": "com.github.rschiefarch.place-route",
+  "name": "Place and Route",
+  "description": "Places and routes the board, and can shrink it",
+  "runtime": {
+    "type": "python"
+  },
+  "actions": [
+    {
+      "identifier": "place-and-route",
+      "name": "Place and route",
+      "description": "Opens the Place and Route window: place the parts, route the board, shrink it",
+      "show-button": true,
+      "scopes": [
+        "pcb"
+      ],
+      "entrypoint": "route_action.py",
+      "icons-light": [
+        "icons/route_24.png",
+        "icons/route_48.png"
+      ],
+      "icons-dark": [
+        "icons/route_24.png",
+        "icons/route_48.png"
+      ]
+    }
+  ]
+}
